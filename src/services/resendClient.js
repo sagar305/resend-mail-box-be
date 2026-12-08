@@ -114,12 +114,64 @@ function paginationOptions({ limit, before, after }) {
   return options;
 }
 
+/**
+ * Whether Resend is still holding this mail rather than having sent it.
+ *
+ * Resend's list returns scheduled mail alongside delivered mail, so without
+ * this the Sent folder shows things that have not gone out — which is exactly
+ * what Sent is supposed to mean. `last_event` is their own state machine and
+ * says `scheduled` until it goes; the time check is a backstop for the moments
+ * around the hand-over when the event has not caught up yet.
+ */
+export function isAwaitingSchedule(email, now = Date.now()) {
+  if (email.last_event === 'scheduled') return true;
+  return Boolean(email.scheduled_at) && new Date(email.scheduled_at).getTime() > now;
+}
+
+/** Mail Resend has actually sent. Anything still waiting its turn is excluded. */
 export async function listSent(pagination) {
   const result = unwrap(await resend.emails.list(paginationOptions(pagination)));
+  const emails = result.data || [];
   return {
-    messages: (result.data || []).map(normalizeSent),
+    // Filtered after paging, so a page can come back shorter than it was asked
+    // for. Better a short page than a Sent folder listing unsent mail.
+    messages: emails.filter((email) => !isAwaitingSchedule(email)).map(normalizeSent),
     hasMore: Boolean(result.has_more),
   };
+}
+
+/**
+ * Mail Resend is holding for later today.
+ *
+ * Read from Resend rather than from our own ledger, because Resend is the one
+ * that actually has it — which also means a bulk send shows up here without
+ * being recorded twice. Soonest first, since that is the order it will go in.
+ *
+ * Walks a few pages: these were all created by the same morning's dispatch, so
+ * they sit together near the top of the log.
+ */
+export async function listAwaitingSchedule({ maxPages = 3 } = {}) {
+  const held = [];
+  let cursor;
+
+  for (let page = 0; page < maxPages; page += 1) {
+    const options = { limit: 100 };
+    if (cursor) options.after = cursor;
+
+    const result = unwrap(await resend.emails.list(options));
+    const emails = result.data || [];
+    if (!emails.length) break;
+
+    held.push(...emails.filter((email) => isAwaitingSchedule(email)).map(normalizeSent));
+
+    if (!result.has_more) break;
+    cursor = emails[emails.length - 1]?.id;
+    if (!cursor) break;
+  }
+
+  return held.sort(
+    (a, b) => new Date(a.scheduledAt).getTime() - new Date(b.scheduledAt).getTime(),
+  );
 }
 
 /**

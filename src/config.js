@@ -236,6 +236,24 @@ export const config = {
   mongoUri: required('MONGO_URI'),
   mongoDbName: process.env.MONGO_DB || 'mailbox',
 
+  /*
+   * Connection pool size.
+   *
+   * The driver's default is 100 — per node, and an Atlas replica set has three,
+   * so one instance can hold three hundred of the five hundred connections an
+   * M0 cluster allows. On serverless that is worse, not better: every cold
+   * start dials its own pool, and several can be warm at once. Atlas starts
+   * mailing "connections have exceeded threshold" long before anything breaks.
+   *
+   * This is a single-user mailbox that polls once a minute. Ten is already
+   * generous, and idle ones are dropped after a minute so an instance sitting
+   * between requests stops holding any at all.
+   */
+  mongoMaxPoolSize: parsePositiveInt(process.env.MONGO_MAX_POOL_SIZE, 10, 'MONGO_MAX_POOL_SIZE'),
+  mongoMaxIdleTimeMs: parsePositiveInt(
+    process.env.MONGO_MAX_IDLE_MS, 60_000, 'MONGO_MAX_IDLE_MS',
+  ),
+
   isProduction,
   onVercel,
 

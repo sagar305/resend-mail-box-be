@@ -389,6 +389,14 @@ export async function runJob(jobId, { force = false } = {}) {
 async function sendToRecipient(job, recipient, files) {
   const rendered = renderForRecipient(job, recipient.vars);
 
+  /*
+   * Resend rejects a schedule in the past, so a job whose time has already gone
+   * by — its dispatch was missed and it is being caught up later — goes out
+   * immediately rather than having every recipient fail validation. Same rule as
+   * the single-mail hand-over in services/scheduled.js.
+   */
+  const late = Boolean(job.scheduledAt) && new Date(job.scheduledAt).getTime() <= Date.now();
+
   try {
     const { id } = await sendMail({
       to: [recipient.email],
@@ -400,7 +408,7 @@ async function sendToRecipient(job, recipient, files) {
       html: rendered.html,
       text: rendered.text,
       attachments: files,
-      scheduledAt: job.scheduledAt ?? undefined,
+      scheduledAt: late ? undefined : (job.scheduledAt ?? undefined),
     });
     return { sent: true, resendId: id };
   } catch (error) {
@@ -459,6 +467,41 @@ export async function getBulkJob(jobId, { withRecipients = false } = {}) {
     recipients = docs.map(toRecipient);
   }
   return toJob(doc, recipients);
+}
+
+/**
+ * Parked jobs, shaped as rows for the Future folder.
+ *
+ * A job is one row rather than one per recipient: fifty people are a single
+ * thing you scheduled, and spreading them across the folder would bury every
+ * other mail behind one send. The recipient count is what the row carries
+ * instead, and opening it shows the job itself.
+ */
+export async function listParkedBulkJobs() {
+  const { bulkJobs } = getCollections();
+  const docs = await bulkJobs
+    .find({ status: 'pending' })
+    .sort({ scheduledAt: 1 })
+    .toArray();
+
+  return docs.map((doc) => ({
+    id: doc._id,
+    folder: 'future',
+    // Marks the row as a job rather than a single mail, so the list can show a
+    // recipient count and open the job view instead of a message.
+    kind: 'bulk',
+    to: [`${doc.totals.total} recipient${doc.totals.total === 1 ? '' : 's'}`],
+    subject: doc.subject ?? '',
+    preview: doc.text ? String(doc.text).replace(/\s+/g, ' ').trim().slice(0, 140) : '',
+    scheduledAt: doc.scheduledAt,
+    createdAt: doc.createdAt,
+    status: doc.status,
+    handedOver: false,
+    recipientCount: doc.totals.total,
+    attachmentCount: doc.attachments?.length ?? 0,
+    error: doc.error ?? null,
+    failed: Boolean(doc.error),
+  }));
 }
 
 export async function listBulkJobs() {
