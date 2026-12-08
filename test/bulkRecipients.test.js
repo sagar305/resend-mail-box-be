@@ -170,3 +170,42 @@ describe('cancelBulkJob', () => {
     assert.equal((await slotUsage(LATER)).used, 0);
   });
 });
+
+describe('overdue bulk recipients', () => {
+  it('marks one whose time went by, and leaves it for a decision', async () => {
+    await seedParkedJob();
+    // Push it into the past, as a dispatch that never ran would leave it.
+    const gone = new Date(Date.now() - 2 * 86_400_000).toISOString();
+    await db.collection('bulkRecipients').updateOne(
+      { _id: 'job-1:0' },
+      { $set: { scheduledAt: gone, day: gone.slice(0, 10) } },
+    );
+
+    const rows = await listParkedBulkRecipients();
+    const stuck = rows.find((row) => row.to[0] === 'a@example.test');
+    const waiting = rows.find((row) => row.to[0] === 'b@example.test');
+
+    assert.equal(stuck.overdue, true);
+    assert.equal(stuck.failed, true, 'shown in red');
+    assert.match(stuck.error, /time passed/i);
+    // The rest of the send is untouched and still merely early.
+    assert.equal(waiting.overdue, false);
+    assert.equal(waiting.failed, false);
+  });
+
+  it('can be given a new time, which clears the warning', async () => {
+    await seedParkedJob({ emails: ['late@example.test'] });
+    const gone = new Date(Date.now() - 2 * 86_400_000).toISOString();
+    await db.collection('bulkRecipients').updateOne(
+      { _id: 'job-1:0' },
+      { $set: { scheduledAt: gone, day: gone.slice(0, 10) } },
+    );
+
+    await rescheduleBulkRecipient('job-1:0', AT_LATER);
+
+    const [row] = await listParkedBulkRecipients();
+    assert.equal(row.overdue, false);
+    assert.equal(row.failed, false);
+    assert.equal(row.scheduledAt, AT_LATER);
+  });
+});

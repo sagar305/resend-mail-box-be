@@ -133,12 +133,12 @@ async function startDueBulkJobs(today) {
    * to their job's day, which is what the second branch covers.
    */
   const dueRecipients = await bulkRecipients
-    .find({ status: 'pending', day: { $lte: today } })
+    .find({ status: 'pending', day: today })
     .toArray();
   const jobIds = new Set(dueRecipients.map((recipient) => recipient.jobId));
 
   const legacy = await bulkJobs
-    .find({ status: 'pending', day: { $lte: today } })
+    .find({ status: 'pending', day: today })
     .toArray();
   for (const job of legacy) jobIds.add(job._id);
 

@@ -329,10 +329,12 @@ export async function runJob(jobId, { force = false } = {}) {
       }
 
       const claimed = await bulkRecipients.findOneAndUpdate(
-        // Only what is due. A recipient moved to a later date stays put while
-        // the rest of its job goes out. Rows written before recipients had
-        // their own day have none, and the job's own gate already covered them.
-        { jobId, status: 'pending', $or: [{ day: { $lte: today } }, { day: null }] },
+        // Only today's. A recipient moved to another date stays put while the
+        // rest of its job goes out, and one whose date has already gone by is
+        // left alone rather than sent unasked — it shows as overdue in Future
+        // for a new time or a cancel. Rows written before recipients carried a
+        // day have none, and their job's own gate already covered them.
+        { jobId, status: 'pending', $or: [{ day: today }, { day: null }] },
         { $set: { status: 'sending', claimedAt: new Date().toISOString() } },
         { returnDocument: 'after', sort: { order: 1 } },
       );
@@ -520,6 +522,7 @@ export async function listParkedBulkRecipients() {
   const jobs = await bulkJobs.find({ status: 'pending' }).toArray();
   if (!jobs.length) return [];
 
+  const now = Date.now();
   const byId = new Map(jobs.map((job) => [job._id, job]));
   const docs = await bulkRecipients
     .find({ jobId: { $in: [...byId.keys()] }, status: 'pending' })
@@ -528,6 +531,9 @@ export async function listParkedBulkRecipients() {
   return docs.map((doc) => {
     const job = byId.get(doc.jobId);
     const rendered = renderForRecipient(job, doc.vars);
+    const sendAt = doc.scheduledAt ?? job.scheduledAt;
+    // Its time has gone and it is still here, so nothing will send it now.
+    const overdue = new Date(sendAt).getTime() <= now;
     return {
       id: doc._id,
       folder: 'future',
@@ -547,8 +553,9 @@ export async function listParkedBulkRecipients() {
       status: 'pending',
       handedOver: false,
       attachmentCount: job.attachments?.length ?? 0,
-      error: doc.error ?? null,
-      failed: Boolean(doc.error),
+      overdue,
+      error: doc.error ?? (overdue ? 'Its time passed without being sent.' : null),
+      failed: Boolean(doc.error) || overdue,
     };
   });
 }

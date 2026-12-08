@@ -37,7 +37,6 @@ import {
   listFuture,
   rescheduleMail,
   scheduleMail,
-  settleDueScheduled,
 } from '../services/scheduled.js';
 import { slotUsage, slotUsageRange } from '../services/slots.js';
 
@@ -128,7 +127,6 @@ mailRouter.get('/limits', asyncRoute(async (req, res) => {
  * time is retired from the ledger here.
  */
 mailRouter.get('/scheduled', asyncRoute(async (_req, res) => {
-  await settleDueScheduled();
   res.json({ messages: await listAwaitingSchedule(), hasMore: false });
 }));
 
