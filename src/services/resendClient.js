@@ -129,16 +129,69 @@ export function isAwaitingSchedule(email, now = Date.now()) {
 }
 
 /** Mail Resend has actually sent. Anything still waiting its turn is excluded. */
-export async function listSent(pagination) {
-  const result = unwrap(await resend.emails.list(paginationOptions(pagination)));
-  const emails = result.data || [];
-  return {
-    // Filtered after paging, so a page can come back shorter than it was asked
-    // for. Better a short page than a Sent folder listing unsent mail.
-    messages: emails.filter((email) => !isAwaitingSchedule(email)).map(normalizeSent),
-    hasMore: Boolean(result.has_more),
-  };
+/**
+ * The single seam for reading Resend's log.
+ *
+ * Swappable so the paging behaviour above — skipping a long run of scheduled
+ * mail to fill a page — can be tested without reaching Resend. That paging is
+ * the part most worth testing and the part hardest to reach otherwise.
+ */
+let mailLister = (options) => resend.emails.list(options);
+
+export function setMailLister(fn) {
+  mailLister = fn ?? ((options) => resend.emails.list(options));
 }
+
+function listEmails(options) {
+  return mailLister(options);
+}
+
+export async function listSent({ limit, before, after }, { maxPages = 5 } = {}) {
+  /*
+   * Pages are filled, not filtered.
+   *
+   * Filtering one fetched page and returning what survives looks simpler, but a
+   * morning's dispatch puts a hundred scheduled mails at the top of the log —
+   * they were all created today — and a page of twenty would come back empty.
+   * Sent then looks like it only holds today's mail, with everything older
+   * stranded behind pages that render as nothing.
+   *
+   * So this keeps fetching until it has a full page of mail that was actually
+   * sent. The pages it reads are larger than the page it returns, which is the
+   * headroom that lets it skip a long run of scheduled mail in one request.
+   */
+  const messages = [];
+  let cursor = after;
+  let startBefore = before;
+
+  for (let page = 0; page < maxPages; page += 1) {
+    const options = { limit: 100 };
+    if (cursor) options.after = cursor;
+    else if (startBefore) options.before = startBefore;
+
+    const result = unwrap(await listEmails(options));
+    const emails = result.data || [];
+    if (!emails.length) return { messages, hasMore: false };
+
+    for (const email of emails) {
+      if (isAwaitingSchedule(email)) continue;
+      // Full, and there is at least this one left over to come back for.
+      if (messages.length === limit) return { messages, hasMore: true };
+      messages.push(normalizeSent(email));
+    }
+
+    if (!result.has_more) return { messages, hasMore: false };
+    cursor = emails[emails.length - 1].id;
+    // Only the first fetch can be a backwards one.
+    startBefore = undefined;
+  }
+
+  // Ran out of pages still looking. Saying there is more is the safe answer:
+  // the next request picks up after the last row shown.
+  return { messages, hasMore: true };
+}
+
+
 
 /**
  * Mail Resend is holding for later today.
@@ -158,7 +211,7 @@ export async function listAwaitingSchedule({ maxPages = 3 } = {}) {
     const options = { limit: 100 };
     if (cursor) options.after = cursor;
 
-    const result = unwrap(await resend.emails.list(options));
+    const result = unwrap(await listEmails(options));
     const emails = result.data || [];
     if (!emails.length) break;
 
@@ -272,7 +325,7 @@ export async function countImmediateSentSince(since, { maxPages = 5 } = {}) {
     const options = { limit: 100 };
     if (cursor) options.after = cursor;
 
-    const result = unwrap(await resend.emails.list(options));
+    const result = unwrap(await listEmails(options));
     const emails = result.data || [];
     if (!emails.length) return { count: counted, complete: true };
 
