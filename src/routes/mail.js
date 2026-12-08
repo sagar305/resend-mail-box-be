@@ -14,7 +14,10 @@ import {
   createBulkJob,
   getBulkJob,
   listBulkJobs,
-  listParkedBulkJobs,
+  cancelBulkJob,
+  cancelBulkRecipient,
+  listParkedBulkRecipients,
+  rescheduleBulkRecipient,
   retryFailedRecipients,
 } from '../services/bulkJobs.js';
 import { assertImmediateQuota, dailyQuota, noteImmediateSends } from '../services/quota.js';
@@ -139,7 +142,7 @@ mailRouter.get('/scheduled', asyncRoute(async (_req, res) => {
  * could not place carries its reason, and sorts to the top.
  */
 mailRouter.get('/future', asyncRoute(async (_req, res) => {
-  const [mails, jobs] = await Promise.all([listFuture(), listParkedBulkJobs()]);
+  const [mails, jobs] = await Promise.all([listFuture(), listParkedBulkRecipients()]);
   const messages = [...mails, ...jobs].sort((a, b) => {
     if (a.failed !== b.failed) return a.failed ? -1 : 1;
     return new Date(a.scheduledAt).getTime() - new Date(b.scheduledAt).getTime();
@@ -231,6 +234,30 @@ mailRouter.get('/bulk/:id', asyncRoute(async (req, res) => {
   // The recipient rows are what make a partial failure legible, so the detail
   // view always carries them.
   res.json({ job: await getBulkJob(req.params.id, { withRecipients: true }) });
+}));
+
+/** Drops a whole parked bulk send, before any of it has reached Resend. */
+mailRouter.delete('/bulk/:id', asyncRoute(async (req, res) => {
+  res.json(await cancelBulkJob(req.params.id));
+}));
+
+/**
+ * One recipient of a parked bulk send.
+ *
+ * Separate from the single-mail routes because this is a row inside a job, not
+ * a mail of its own: there is nothing at Resend to cancel yet, and the slot it
+ * holds belongs to its own day rather than the job's.
+ */
+mailRouter.delete('/bulk/:jobId/recipients/:id', asyncRoute(async (req, res) => {
+  res.json(await cancelBulkRecipient(req.params.id));
+}));
+
+mailRouter.patch('/bulk/:jobId/recipients/:id', asyncRoute(async (req, res) => {
+  const scheduledAt = parseScheduledAt(req.body?.scheduledAt);
+  if (!scheduledAt) {
+    throw new ApiError(422, 'scheduledAt is required to reschedule', 'validation_error');
+  }
+  res.json(await rescheduleBulkRecipient(req.params.id, scheduledAt));
 }));
 
 mailRouter.post('/bulk/:id/retry', asyncRoute(async (req, res) => {

@@ -121,13 +121,32 @@ export async function dispatchDueExclusive(options) {
  * rather than run, so that their sends land in the right day's quota too.
  */
 async function startDueBulkJobs(today) {
-  const { bulkJobs } = getCollections();
-  const due = await bulkJobs.find({ status: 'pending', day: { $lte: today } }).toArray();
+  const { bulkJobs, bulkRecipients } = getCollections();
 
-  for (const job of due) {
-    await startBulkJob(job._id);
+  /*
+   * Asked of the recipients, not the jobs. A recipient can be moved to its own
+   * date, so a job's own day no longer says when it has work: one booked for
+   * Friday can hold a single recipient due today, and a job due today can have
+   * had its last recipient pushed to next week.
+   *
+   * Rows written before recipients carried a day have none; those still answer
+   * to their job's day, which is what the second branch covers.
+   */
+  const dueRecipients = await bulkRecipients
+    .find({ status: 'pending', day: { $lte: today } })
+    .toArray();
+  const jobIds = new Set(dueRecipients.map((recipient) => recipient.jobId));
+
+  const legacy = await bulkJobs
+    .find({ status: 'pending', day: { $lte: today } })
+    .toArray();
+  for (const job of legacy) jobIds.add(job._id);
+
+  let started = 0;
+  for (const jobId of jobIds) {
+    if (await startBulkJob(jobId)) started += 1;
   }
-  return due.length;
+  return started;
 }
 
 /**
