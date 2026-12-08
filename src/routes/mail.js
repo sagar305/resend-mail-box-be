@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { config } from '../config.js';
 import { ApiError } from '../lib/ApiError.js';
 import { attachmentLimits, parseAttachments } from '../lib/attachments.js';
-import { parseDayParam, parseScheduledAt } from '../lib/schedule.js';
+import { parseDayParam, parseScheduledAt, utcDay } from '../lib/schedule.js';
 import {
   assertSendable,
   htmlToText,
@@ -14,6 +14,7 @@ import {
   createBulkJob,
   getBulkJob,
   listBulkJobs,
+  listParkedBulkJobs,
   retryFailedRecipients,
 } from '../services/bulkJobs.js';
 import { assertImmediateQuota, dailyQuota, noteImmediateSends } from '../services/quota.js';
@@ -21,6 +22,7 @@ import {
   getAttachment,
   getReceived,
   getSent,
+  listAwaitingSchedule,
   listReceived,
   listSent,
   sendMail,
@@ -29,12 +31,12 @@ import { isRead, markRead, markUnread, withReadState } from '../services/readSta
 import {
   cancelScheduledMail,
   getScheduled,
-  listScheduled,
+  listFuture,
   rescheduleMail,
   scheduleMail,
   settleDueScheduled,
 } from '../services/scheduled.js';
-import { slotUsage } from '../services/slots.js';
+import { slotUsage, slotUsageRange } from '../services/slots.js';
 
 export const mailRouter = Router();
 
@@ -114,11 +116,74 @@ mailRouter.get('/limits', asyncRoute(async (req, res) => {
   });
 }));
 
+/**
+ * Mail Resend already holds and sends today.
+ *
+ * Read from Resend, which is the thing actually holding it. That makes a bulk
+ * send visible here too, without recording it a second time. Settled on the way
+ * past: Resend never tells us a scheduled mail went out, so anything past its
+ * time is retired from the ledger here.
+ */
 mailRouter.get('/scheduled', asyncRoute(async (_req, res) => {
-  // Resend never tells us a scheduled mail went out, so anything past its time is
-  // retired from the folder on the way to listing it.
   await settleDueScheduled();
-  res.json({ messages: await listScheduled(), hasMore: false });
+  res.json({ messages: await listAwaitingSchedule(), hasMore: false });
+}));
+
+/**
+ * Mail still held here, booked for a later date — plus bulk jobs parked the
+ * same way, one row each.
+ *
+ * The two live in different collections because a job is not fifty mails until
+ * it runs, but to someone looking at the folder they are the same thing: work
+ * that is scheduled and has not gone yet. Anything the dispatcher tried and
+ * could not place carries its reason, and sorts to the top.
+ */
+mailRouter.get('/future', asyncRoute(async (_req, res) => {
+  const [mails, jobs] = await Promise.all([listFuture(), listParkedBulkJobs()]);
+  const messages = [...mails, ...jobs].sort((a, b) => {
+    if (a.failed !== b.failed) return a.failed ? -1 : 1;
+    return new Date(a.scheduledAt).getTime() - new Date(b.scheduledAt).getTime();
+  });
+  res.json({ messages, hasMore: false });
+}));
+
+/**
+ * How much of each date in a month is already booked.
+ *
+ * One query over the day counters rather than a request per date, so the
+ * calendar can show a whole month at once and you can see which dates still
+ * have room before building a long recipient list for one of them.
+ */
+mailRouter.get('/calendar', asyncRoute(async (req, res) => {
+  const month = String(req.query.month ?? '').trim() || utcDay(new Date()).slice(0, 7);
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) {
+    throw new ApiError(422, `month must look like YYYY-MM (got "${month}")`, 'validation_error');
+  }
+
+  // Day 0 of the next month is the last day of this one, which avoids a table
+  // of month lengths and gets February right in a leap year.
+  const [year, monthIndex] = month.split('-').map(Number);
+  const lastDay = new Date(Date.UTC(year, monthIndex, 0)).getUTCDate();
+  const from = `${month}-01`;
+  const to = `${month}-${String(lastDay).padStart(2, '0')}`;
+
+  const used = await slotUsageRange(from, to);
+  const limit = config.scheduling.maxPerDay;
+
+  const days = Array.from({ length: lastDay }, (_unused, index) => {
+    const day = `${month}-${String(index + 1).padStart(2, '0')}`;
+    const count = used.get(day) ?? 0;
+    return { day, used: count, remaining: Math.max(0, limit - count) };
+  });
+
+  res.json({
+    month,
+    limit,
+    today: utcDay(new Date()),
+    // Past this, Resend will not accept a schedule at all.
+    bookableUntil: utcDay(new Date(Date.now() + config.scheduling.maxHorizonDays * 86_400_000)),
+    days,
+  });
 }));
 
 mailRouter.get('/scheduled/:id', asyncRoute(async (req, res) => {
@@ -186,7 +251,14 @@ mailRouter.post('/send', asyncRoute(async (req, res) => {
   // spends today's allowance, reserve included, and goes straight out.
   if (payload.scheduledAt) {
     const { scheduled, usage } = await scheduleMail(payload);
-    res.status(202).json({ id: scheduled.id, scheduledAt: scheduled.scheduledAt, usage });
+    res.status(202).json({
+      id: scheduled.id,
+      scheduledAt: scheduled.scheduledAt,
+      // Says which folder it landed in: handed straight to Resend because it
+      // goes out today, or held here for a later date.
+      handedOver: scheduled.handedOver,
+      usage,
+    });
     return;
   }
 

@@ -110,6 +110,25 @@ export async function reserveSlots(day, count) {
 }
 
 /**
+ * Every day in a range that has something booked, as a map of day to count.
+ *
+ * Days are `YYYY-MM-DD`, which sorts the same way lexicographically as it does
+ * chronologically, so a range query on the counter's own `_id` is enough and no
+ * extra field or index is needed. Days with nothing booked have no document at
+ * all and simply do not appear — the caller fills those in as zero.
+ */
+export async function slotUsageRange(fromDay, toDay) {
+  const { scheduleCounters } = getCollections();
+  const docs = await scheduleCounters
+    .find({ _id: { $gte: fromDay, $lte: toDay } })
+    .toArray();
+
+  const used = new Map();
+  for (const doc of docs) used.set(doc._id, doc.count ?? 0);
+  return used;
+}
+
+/**
  * Hand slots back — a send that Resend rejected, or a cancelled schedule.
  *
  * Guarded so a double release cannot drive the counter negative and hand out

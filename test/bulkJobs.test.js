@@ -22,7 +22,10 @@ import { createMemoryDb } from './helpers/memoryDb.js';
  */
 
 const db = createMemoryDb();
-const DAY = '2026-08-11';
+// Relative to now: a literal date drifts into the past and then means
+// "dispatch was missed", which changes what the sender is expected to do.
+const SOON = new Date(Date.now() + 6 * 60 * 60 * 1000).toISOString();
+const DAY = SOON.slice(0, 10);
 
 /** Writes a job straight to the database, as createBulkJob would have. */
 async function seedJob({ id = 'job-1', recipients, scheduledAt = null, day = null }) {
@@ -197,11 +200,28 @@ describe('runJob', () => {
     });
 
     await reserveSlots(DAY, 3);
-    await seedJob({ recipients: rows(3), scheduledAt: '2026-08-11T18:00:00.000Z', day: DAY });
+    await seedJob({ recipients: rows(3), scheduledAt: SOON, day: DAY });
     await runJob('job-1');
 
     // Two mails are actually scheduled, so only two slots stay spent.
     assert.equal((await slotUsage(DAY)).used, 2);
+  });
+
+  it('drops the schedule when the job is caught up after its time', async () => {
+    const sent = [];
+    setMailSender(async (payload) => {
+      sent.push(payload);
+      return { id: 'resend-1' };
+    });
+
+    // A job whose dispatch was missed and is running late. Resend rejects a
+    // scheduled_at in the past, so sending it as a schedule would fail every
+    // recipient on validation instead of delivering any of them.
+    await seedJob({ recipients: rows(2), scheduledAt: '2020-01-01T10:00:00.000Z', day: '2020-01-01' });
+    await runJob('job-1');
+
+    assert.ok(sent.every((mail) => mail.scheduledAt === undefined));
+    assert.equal((await getBulkJob('job-1')).totals.sent, 2);
   });
 
   it('passes the schedule time through to every mail in a scheduled job', async () => {
@@ -211,10 +231,10 @@ describe('runJob', () => {
       return { id: 'resend-1' };
     });
 
-    await seedJob({ recipients: rows(2), scheduledAt: '2026-08-11T18:00:00.000Z', day: DAY });
+    await seedJob({ recipients: rows(2), scheduledAt: SOON, day: DAY });
     await runJob('job-1');
 
-    assert.ok(sent.every((mail) => mail.scheduledAt === '2026-08-11T18:00:00.000Z'));
+    assert.ok(sent.every((mail) => mail.scheduledAt === SOON));
   });
 });
 

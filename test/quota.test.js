@@ -20,8 +20,16 @@ import { createMemoryDb } from './helpers/memoryDb.js';
 
 const db = createMemoryDb();
 const TODAY = utcDay(new Date());
-const NEXT_MONDAY = '2026-12-07';
-const NEXT_TUESDAY = '2026-12-08';
+/*
+ * Relative to now, never literal dates. A future day has no immediate sends by
+ * definition, so its usage comes from the ledger alone and nothing reaches for
+ * Resend's sent log. Hardcoded dates silently become "today" and then the past
+ * as real time passes, and the suite starts failing for reasons that have
+ * nothing to do with the code.
+ */
+const daysFromNow = (count) => utcDay(new Date(Date.now() + count * 86_400_000));
+const NEXT_MONDAY = daysFromNow(4);
+const NEXT_TUESDAY = daysFromNow(5);
 
 beforeEach(() => {
   db.reset();

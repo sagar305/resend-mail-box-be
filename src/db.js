@@ -108,6 +108,14 @@ export async function connectDb() {
     client = new MongoClient(config.mongoUri, {
       // Fail fast on a bad URI or blocked IP rather than hanging the boot.
       serverSelectionTimeoutMS: 10_000,
+      // Capped deliberately: the driver's default of 100 is per node, so against
+      // a three-node Atlas replica set one instance can hold 300 of the 500
+      // connections an M0 cluster allows. See config.mongoMaxPoolSize.
+      maxPoolSize: config.mongoMaxPoolSize,
+      // Let the pool shrink back to nothing while nobody is using it, so an idle
+      // instance stops holding connections it is not going to use.
+      minPoolSize: 0,
+      maxIdleTimeMS: config.mongoMaxIdleTimeMs,
     });
     await client.connect();
     useDatabase(client.db(config.mongoDbName));

@@ -3,7 +3,7 @@ import { getCollections } from '../db.js';
 import { ApiError } from '../lib/ApiError.js';
 import { utcDay } from '../lib/schedule.js';
 import { discardAttachments, loadAttachments, stageAttachments } from './attachmentStore.js';
-import { cancelScheduled, rescheduleEmail, sendMail } from './resendClient.js';
+import { cancelScheduled, getSent, rescheduleEmail, sendMail } from './resendClient.js';
 import { releaseSlots, reserveSlots } from './slots.js';
 
 /*
@@ -191,10 +191,39 @@ export async function findDueForDispatch(day) {
 export async function listScheduled() {
   const { scheduled } = getCollections();
   const docs = await scheduled
-    .find({ status: { $in: LIVE } })
+    .find({ status: 'scheduled' })
     .sort({ scheduledAt: 1 })
     .toArray();
   return docs.map(toScheduled);
+}
+
+/**
+ * Mail still sitting here, booked for a later date.
+ *
+ * Two kinds share this list. Most are simply waiting for their day. A few are
+ * ones the dispatcher tried and could not place — a quota or rate limit at
+ * 00:00 UTC leaves them pending with the reason on them — and those are the
+ * ones worth noticing, so they are marked and sorted to the top rather than
+ * buried among mail that is merely early.
+ */
+export async function listFuture() {
+  const { scheduled } = getCollections();
+  const docs = await scheduled
+    .find({ status: 'pending' })
+    .sort({ scheduledAt: 1 })
+    .toArray();
+
+  const mails = docs.map((doc) => ({
+    ...toScheduled(doc),
+    // Tried and refused, as opposed to not tried yet. The UI shows a warning
+    // against these so a failed hand-over cannot pass for a quiet wait.
+    failed: Boolean(doc.error),
+  }));
+
+  return [...mails].sort((a, b) => {
+    if (a.failed !== b.failed) return a.failed ? -1 : 1;
+    return new Date(a.scheduledAt).getTime() - new Date(b.scheduledAt).getTime();
+  });
 }
 
 export async function getScheduled(id) {
@@ -214,8 +243,22 @@ export async function getScheduled(id) {
  */
 export async function cancelScheduledMail(id) {
   const { scheduled } = getCollections();
-  const doc = await scheduled.findOne({ _id: id });
-  if (!doc) throw new ApiError(404, 'Scheduled email not found', 'not_found');
+  // The Scheduled folder lists mail by its Resend id, the Future folder by ours,
+  // so a cancel can arrive as either.
+  const doc = await scheduled.findOne({ $or: [{ _id: id }, { resendId: id }] });
+
+  if (!doc) {
+    /*
+     * No ledger row, so this came from a bulk send: its slots were claimed for
+     * the job as a whole rather than one per mail. Cancel it at Resend and hand
+     * that day back a single slot, which is what this one mail was costing.
+     */
+    const email = await getSent(id);
+    await cancelScheduled(id);
+    if (email.scheduledAt) await releaseSlots(utcDay(email.scheduledAt), 1);
+    return { id, folder: 'scheduled', status: 'cancelled', scheduledAt: email.scheduledAt };
+  }
+
   if (!LIVE.includes(doc.status)) {
     throw new ApiError(409, `This email is already ${doc.status}`, 'invalid_state');
   }
@@ -223,13 +266,13 @@ export async function cancelScheduledMail(id) {
   if (doc.resendId) await cancelScheduled(doc.resendId);
 
   await scheduled.updateOne(
-    { _id: id },
+    { _id: doc._id },
     { $set: { status: 'cancelled', cancelledAt: new Date().toISOString() } },
   );
   await releaseSlots(doc.day, 1);
   await discardAttachments(doc.attachments);
 
-  return getScheduled(id);
+  return getScheduled(doc._id);
 }
 
 /**
@@ -245,8 +288,16 @@ export async function cancelScheduledMail(id) {
  */
 export async function rescheduleMail(id, scheduledAt) {
   const { scheduled } = getCollections();
-  const doc = await scheduled.findOne({ _id: id });
-  if (!doc) throw new ApiError(404, 'Scheduled email not found', 'not_found');
+  const doc = await scheduled.findOne({ $or: [{ _id: id }, { resendId: id }] });
+  if (!doc) {
+    // A bulk send's mail has no row of its own to move, and moving one of fifty
+    // out of its job would leave the job's own accounting wrong.
+    throw new ApiError(
+      409,
+      'This mail is part of a bulk send, so it cannot be moved on its own. Cancel it instead.',
+      'invalid_state',
+    );
+  }
   if (!LIVE.includes(doc.status)) {
     throw new ApiError(409, `This email is already ${doc.status}`, 'invalid_state');
   }
@@ -264,13 +315,13 @@ export async function rescheduleMail(id, scheduledAt) {
 
   if (movesDay) await releaseSlots(doc.day, 1);
   await scheduled.updateOne(
-    { _id: id },
+    { _id: doc._id },
     // Moving a handed-over mail back to a future day leaves it with Resend; a
     // pending one stays pending for the dispatcher to pick up on the new day.
     { $set: { scheduledAt, day: nextDay, error: null } },
   );
 
-  return getScheduled(id);
+  return getScheduled(doc._id);
 }
 
 /**

@@ -7,7 +7,7 @@ import { useDatabase } from '../src/db.js';
 import { utcDay } from '../src/lib/schedule.js';
 import { dispatchDue } from '../src/services/dispatcher.js';
 import { getBulkJob } from '../src/services/bulkJobs.js';
-import { getScheduled, listScheduled } from '../src/services/scheduled.js';
+import { getScheduled, listFuture } from '../src/services/scheduled.js';
 import { setMailSender } from '../src/services/resendClient.js';
 import { reserveSlots, slotUsage } from '../src/services/slots.js';
 import { createMemoryDb } from './helpers/memoryDb.js';
@@ -196,7 +196,7 @@ describe('dispatchDue', () => {
     assert.notEqual((await getBulkJob('job-1')).status, 'pending');
   });
 
-  it('leaves the Scheduled folder showing both pending and handed-over mail', async () => {
+  it('moves a mail out of Future once it has been handed over', async () => {
     await reserveSlots(TODAY, 1);
     await reserveSlots(TOMORROW, 1);
     await seedPending({ id: 'i', day: TODAY, scheduledAt: '2026-10-05T11:30:00.000Z' });
@@ -204,11 +204,31 @@ describe('dispatchDue', () => {
 
     await dispatchDue({ now: NOW });
 
-    const folder = await listScheduled();
-    // One is with Resend now, one is still here — both are still "to go", which
-    // is what the folder is for.
-    assert.deepEqual(folder.map((mail) => mail.id).sort(), ['i', 'j']);
-    assert.equal(folder.find((mail) => mail.id === 'i').handedOver, true);
-    assert.equal(folder.find((mail) => mail.id === 'j').handedOver, false);
+    // Future holds only what is still here. Once Resend has a mail it belongs
+    // to the Scheduled folder, which is read from Resend rather than from this
+    // collection, so it must not appear in both.
+    const future = await listFuture();
+    assert.deepEqual(future.map((mail) => mail.id), ['j']);
+    assert.equal(future[0].handedOver, false);
+    assert.equal((await getScheduled('i')).handedOver, true);
+  });
+
+  it('puts a mail the dispatcher could not place at the top of Future, marked failed', async () => {
+    setMailSender(async ({ to }) => {
+      if (to[0] === 'k@example.test') throw new Error('Daily quota reached');
+      return { id: 'resend-ok' };
+    });
+    await reserveSlots(TODAY, 1);
+    await reserveSlots(TOMORROW, 1);
+    await seedPending({ id: 'k', day: TODAY, scheduledAt: '2026-10-05T11:30:00.000Z' });
+    await seedPending({ id: 'l', day: TOMORROW, scheduledAt: '2026-10-06T11:30:00.000Z' });
+
+    await dispatchDue({ now: NOW });
+
+    const future = await listFuture();
+    assert.equal(future[0].id, 'k');
+    assert.equal(future[0].failed, true);
+    assert.match(future[0].error, /quota/i);
+    assert.equal(future.find((mail) => mail.id === 'l').failed, false);
   });
 });
