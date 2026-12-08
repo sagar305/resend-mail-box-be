@@ -1,7 +1,7 @@
 import express from 'express';
 import cookieParser from 'cookie-parser';
 import { config } from './config.js';
-import { connectDb, getDbStatus } from './db.js';
+import { connectDb, describeConnectionError, getDbStatus } from './db.js';
 import { requireAuth } from './middleware/auth.js';
 import { corsMiddleware } from './middleware/cors.js';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
@@ -64,8 +64,10 @@ export function createApp() {
  * request; it never runs src/server.js, so nothing would ever dial MongoDB. This
  * handler builds the app on first use and connects lazily. The connection
  * promise is shared, so concurrent requests on a cold instance wait on one dial,
- * and it is dropped on failure so the next request tries again — meanwhile the
- * request still goes through, and data routes answer 503 as they do on Railway.
+ * and it is dropped once settled — on failure so the next request tries again,
+ * and on success so a connection that drops later is dialled afresh rather than
+ * the instance awaiting a promise that resolved long ago and serving 503 for the
+ * rest of its life.
  *
  * Built lazily so importing this module (server.js, tests) has no side effects.
  *
@@ -78,14 +80,37 @@ let connecting = null;
 let lastResumeSweep = 0;
 const RESUME_SWEEP_INTERVAL_MS = 60_000;
 
+/**
+ * Dials MongoDB if this instance is not already connected, sharing one attempt
+ * between concurrent requests.
+ *
+ * Rejects rather than swallowing. Swallowing meant the handler carried on
+ * without a database and the route answered a bare "Database unavailable",
+ * hiding the reason — usually Atlas refusing the connection or timing out — at
+ * exactly the moment it was needed.
+ */
+async function ensureDatabase() {
+  if (getDbStatus().connected) return;
+  // Cleared whichever way it settles, so this is always a live attempt.
+  connecting ??= connectDb().finally(() => { connecting = null; });
+  await connecting;
+}
+
 export default async function handler(req, res) {
   serverlessApp ??= createApp();
-  if (!getDbStatus().connected) {
-    connecting ??= connectDb().catch((error) => {
-      connecting = null;
-      console.error(`MongoDB connection failed: ${error.message}`);
+
+  try {
+    await ensureDatabase();
+  } catch (error) {
+    // Answer here rather than letting every route discover it separately, and
+    // say what actually went wrong: describeConnectionError turns the driver's
+    // topology dump into the one line that names the cause.
+    const reason = describeConnectionError(error) ?? error.message;
+    console.error(`MongoDB connection failed: ${error.message}`);
+    res.status(503).json({
+      error: { message: `Database unavailable. ${reason}`, code: 'database_unavailable' },
     });
-    await connecting;
+    return;
   }
   if (getDbStatus().connected && Date.now() - lastResumeSweep > RESUME_SWEEP_INTERVAL_MS) {
     lastResumeSweep = Date.now();

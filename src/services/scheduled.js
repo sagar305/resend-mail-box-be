@@ -146,19 +146,15 @@ export async function handOverToResend(doc, { now = new Date() } = {}) {
       scheduledAt: late ? undefined : doc.scheduledAt,
     });
 
-    await scheduled.updateOne(
-      { _id: doc._id },
-      {
-        $set: {
-          // A late mail is already gone, so it is sent rather than scheduled.
-          status: late ? 'sent' : 'scheduled',
-          resendId,
-          late,
-          handedOverAt: new Date().toISOString(),
-          error: null,
-        },
-      },
-    );
+    /*
+     * Dropped once Resend has it.
+     *
+     * This collection holds what has not reached Resend yet; past that point
+     * Resend is the record, and the Scheduled folder reads from there. Keeping
+     * a copy would mean two places to keep in step, and a table that grows by
+     * every mail ever scheduled and is never cleaned up.
+     */
+    await scheduled.deleteOne({ _id: doc._id });
 
     /*
      * A late mail went out with no schedule, so Resend logs it as an immediate
@@ -181,8 +177,18 @@ export async function handOverToResend(doc, { now = new Date() } = {}) {
 /** Stored mail due to be handed over — anything pending on or before `day`. */
 export async function findDueForDispatch(day) {
   const { scheduled } = getCollections();
+  /*
+   * Today's mail only.
+   *
+   * A dispatch that runs a little late still sends the day's mail — 00:30
+   * instead of 00:00 is the same day, and the mail goes out marked late. But
+   * mail from a day that has already gone by is not sent on its own: delivering
+   * last week's message without being asked is worse than not delivering it,
+   * and it would spend today's quota doing so. Those stay here, marked overdue
+   * in the Future folder, to be moved or dropped deliberately.
+   */
   return scheduled
-    .find({ status: 'pending', day: { $lte: day } })
+    .find({ status: 'pending', day })
     .sort({ scheduledAt: 1 })
     .toArray();
 }
@@ -206,19 +212,25 @@ export async function listScheduled() {
  * ones worth noticing, so they are marked and sorted to the top rather than
  * buried among mail that is merely early.
  */
-export async function listFuture() {
+export async function listFuture({ now = Date.now() } = {}) {
   const { scheduled } = getCollections();
   const docs = await scheduled
     .find({ status: 'pending' })
     .sort({ scheduledAt: 1 })
     .toArray();
 
-  const mails = docs.map((doc) => ({
-    ...toScheduled(doc),
-    // Tried and refused, as opposed to not tried yet. The UI shows a warning
-    // against these so a failed hand-over cannot pass for a quiet wait.
-    failed: Boolean(doc.error),
-  }));
+  const mails = docs.map((doc) => {
+    // Its time has gone and it is still here, so nothing is going to send it
+    // on its own any more — it needs a new time or to be dropped.
+    const overdue = new Date(doc.scheduledAt).getTime() <= now;
+    return {
+      ...toScheduled(doc),
+      overdue,
+      // Tried and refused, as opposed to not tried yet.
+      failed: Boolean(doc.error) || overdue,
+      error: doc.error ?? (overdue ? 'Its time passed without being sent.' : null),
+    };
+  });
 
   return [...mails].sort((a, b) => {
     if (a.failed !== b.failed) return a.failed ? -1 : 1;
@@ -265,14 +277,13 @@ export async function cancelScheduledMail(id) {
 
   if (doc.resendId) await cancelScheduled(doc.resendId);
 
-  await scheduled.updateOne(
-    { _id: doc._id },
-    { $set: { status: 'cancelled', cancelledAt: new Date().toISOString() } },
-  );
+  // Cancelled mail is not history worth keeping: it never went anywhere, and
+  // a row nobody will read is just a table growing.
+  await scheduled.deleteOne({ _id: doc._id });
   await releaseSlots(doc.day, 1);
   await discardAttachments(doc.attachments);
 
-  return getScheduled(doc._id);
+  return { id: doc._id, status: 'cancelled', scheduledAt: doc.scheduledAt };
 }
 
 /**
@@ -289,14 +300,32 @@ export async function cancelScheduledMail(id) {
 export async function rescheduleMail(id, scheduledAt) {
   const { scheduled } = getCollections();
   const doc = await scheduled.findOne({ $or: [{ _id: id }, { resendId: id }] });
+
   if (!doc) {
-    // A bulk send's mail has no row of its own to move, and moving one of fifty
-    // out of its job would leave the job's own accounting wrong.
-    throw new ApiError(
-      409,
-      'This mail is part of a bulk send, so it cannot be moved on its own. Cancel it instead.',
-      'invalid_state',
-    );
+    /*
+     * No row here, so Resend already has it — either a mail handed over, whose
+     * row is dropped at that point, or one recipient of a bulk send. Resend is
+     * the record in both cases, so the current time comes from them and the
+     * slot moves between the two days that implies.
+     */
+    const email = await getSent(id);
+    if (!email.scheduledAt) {
+      throw new ApiError(409, 'This email has already been sent', 'invalid_state');
+    }
+
+    const fromDay = utcDay(email.scheduledAt);
+    const toDay = utcDay(scheduledAt);
+    if (toDay !== fromDay) await reserveSlots(toDay, 1);
+
+    try {
+      await rescheduleEmail(id, scheduledAt);
+    } catch (error) {
+      if (toDay !== fromDay) await releaseSlots(toDay, 1);
+      throw error;
+    }
+
+    if (toDay !== fromDay) await releaseSlots(fromDay, 1);
+    return { id, folder: 'scheduled', status: 'scheduled', scheduledAt, handedOver: true };
   }
   if (!LIVE.includes(doc.status)) {
     throw new ApiError(409, `This email is already ${doc.status}`, 'invalid_state');
@@ -324,23 +353,3 @@ export async function rescheduleMail(id, scheduledAt) {
   return getScheduled(doc._id);
 }
 
-/**
- * Retires mail whose time has passed out of the folder.
- *
- * Only applies to mail Resend already holds: Resend gives no callback when a
- * scheduled mail goes out, and polling each one costs an API call apiece. Since
- * it appears in Sent the moment it sends, treating a passed time as sent is
- * accurate enough for a listing and costs nothing. The slot is deliberately NOT
- * returned: it was spent.
- *
- * Pending mail is left alone — it has not been sent, and the dispatcher is what
- * deals with it.
- */
-export async function settleDueScheduled(now = new Date()) {
-  const { scheduled } = getCollections();
-  const result = await scheduled.updateMany(
-    { status: 'scheduled', scheduledAt: { $lte: now.toISOString() } },
-    { $set: { status: 'sent' } },
-  );
-  return result.modifiedCount;
-}

@@ -178,6 +178,12 @@ export async function createBulkJob({
       error: null,
     });
 
+    /*
+     * Each recipient carries its own send time and delivery day, seeded from the
+     * job's. They start identical, but one can be moved without disturbing the
+     * rest — so the dispatcher gates on the recipient's day rather than the
+     * job's, and a job can straddle several days.
+     */
     await bulkRecipients.insertMany(recipients.map((recipient, index) => ({
       _id: `${jobId}:${index}`,
       jobId,
@@ -185,6 +191,8 @@ export async function createBulkJob({
       email: recipient.email,
       vars: recipient.vars ?? {},
       status: 'pending',
+      scheduledAt: scheduledAt ?? null,
+      day,
       attempts: 0,
       resendId: null,
       error: null,
@@ -281,6 +289,9 @@ export async function runJob(jobId, { force = false } = {}) {
 
   const { bulkJobs, bulkRecipients } = getCollections();
   const intervalMs = Math.ceil(1000 / config.bulk.sendsPerSecond);
+  // Read once: a run is minutes long at most, and a recipient whose day ticks
+  // over mid-run simply goes on the next one.
+  const today = utcDay(new Date());
   const stopAt = runDeadline();
   const owner = randomUUID();
   let leased = false;
@@ -318,7 +329,12 @@ export async function runJob(jobId, { force = false } = {}) {
       }
 
       const claimed = await bulkRecipients.findOneAndUpdate(
-        { jobId, status: 'pending' },
+        // Only today's. A recipient moved to another date stays put while the
+        // rest of its job goes out, and one whose date has already gone by is
+        // left alone rather than sent unasked — it shows as overdue in Future
+        // for a new time or a cancel. Rows written before recipients carried a
+        // day have none, and their job's own gate already covered them.
+        { jobId, status: 'pending', $or: [{ day: today }, { day: null }] },
         { $set: { status: 'sending', claimedAt: new Date().toISOString() } },
         { returnDocument: 'after', sort: { order: 1 } },
       );
@@ -389,13 +405,17 @@ export async function runJob(jobId, { force = false } = {}) {
 async function sendToRecipient(job, recipient, files) {
   const rendered = renderForRecipient(job, recipient.vars);
 
+  // A recipient moved to its own time wins over the job's; rows written before
+  // recipients had one fall back to it.
+  const sendAt = recipient.scheduledAt ?? job.scheduledAt ?? null;
+
   /*
-   * Resend rejects a schedule in the past, so a job whose time has already gone
-   * by — its dispatch was missed and it is being caught up later — goes out
-   * immediately rather than having every recipient fail validation. Same rule as
-   * the single-mail hand-over in services/scheduled.js.
+   * Resend rejects a schedule in the past, so a send whose time has already
+   * gone by — its dispatch was missed and it is being caught up later — goes
+   * out immediately rather than failing validation. Same rule as the
+   * single-mail hand-over in services/scheduled.js.
    */
-  const late = Boolean(job.scheduledAt) && new Date(job.scheduledAt).getTime() <= Date.now();
+  const late = Boolean(sendAt) && new Date(sendAt).getTime() <= Date.now();
 
   try {
     const { id } = await sendMail({
@@ -408,7 +428,7 @@ async function sendToRecipient(job, recipient, files) {
       html: rendered.html,
       text: rendered.text,
       attachments: files,
-      scheduledAt: late ? undefined : (job.scheduledAt ?? undefined),
+      scheduledAt: late ? undefined : (sendAt ?? undefined),
     });
     return { sent: true, resendId: id };
   } catch (error) {
@@ -449,6 +469,18 @@ async function finishJob(jobId) {
   // became a scheduled mail, so its slot goes back to the day.
   if (job.day && job.totals.failed > 0) await releaseSlots(job.day, job.totals.failed);
 
+  /*
+   * A recipient moved to a later date is still pending, so the job is not done
+   * — it goes back to parked for the dispatcher to pick up again on that day.
+   * Its attachments have to stay in GridFS for the same reason.
+   */
+  const { bulkRecipients } = getCollections();
+  const stillAhead = await bulkRecipients.countDocuments({ jobId, status: 'pending' });
+  if (stillAhead > 0) {
+    await touchJob(jobId, { status: 'pending' });
+    return;
+  }
+
   await touchJob(jobId, {
     status: job.totals.failed === 0 ? 'completed' : 'completed_with_failures',
     finishedAt: new Date().toISOString(),
@@ -477,31 +509,155 @@ export async function getBulkJob(jobId, { withRecipients = false } = {}) {
  * other mail behind one send. The recipient count is what the row carries
  * instead, and opening it shows the job itself.
  */
-export async function listParkedBulkJobs() {
-  const { bulkJobs } = getCollections();
-  const docs = await bulkJobs
-    .find({ status: 'pending' })
-    .sort({ scheduledAt: 1 })
+/**
+ * Parked bulk mail as one row per recipient, for the Future folder.
+ *
+ * One row per job read more tidily, but it hid the thing you actually want to
+ * act on: a single person's mail. Each row here is one recipient, rendered with
+ * their own merge values — so the list shows "Hi Angela" rather than the
+ * template's "Hi {{name}}" — and each can be moved or dropped on its own.
+ */
+export async function listParkedBulkRecipients() {
+  const { bulkJobs, bulkRecipients } = getCollections();
+  const jobs = await bulkJobs.find({ status: 'pending' }).toArray();
+  if (!jobs.length) return [];
+
+  const now = Date.now();
+  const byId = new Map(jobs.map((job) => [job._id, job]));
+  const docs = await bulkRecipients
+    .find({ jobId: { $in: [...byId.keys()] }, status: 'pending' })
     .toArray();
 
-  return docs.map((doc) => ({
-    id: doc._id,
-    folder: 'future',
-    // Marks the row as a job rather than a single mail, so the list can show a
-    // recipient count and open the job view instead of a message.
-    kind: 'bulk',
-    to: [`${doc.totals.total} recipient${doc.totals.total === 1 ? '' : 's'}`],
-    subject: doc.subject ?? '',
-    preview: doc.text ? String(doc.text).replace(/\s+/g, ' ').trim().slice(0, 140) : '',
-    scheduledAt: doc.scheduledAt,
-    createdAt: doc.createdAt,
-    status: doc.status,
-    handedOver: false,
-    recipientCount: doc.totals.total,
-    attachmentCount: doc.attachments?.length ?? 0,
-    error: doc.error ?? null,
-    failed: Boolean(doc.error),
-  }));
+  return docs.map((doc) => {
+    const job = byId.get(doc.jobId);
+    const rendered = renderForRecipient(job, doc.vars);
+    const sendAt = doc.scheduledAt ?? job.scheduledAt;
+    // Its time has gone and it is still here, so nothing will send it now.
+    const overdue = new Date(sendAt).getTime() <= now;
+    return {
+      id: doc._id,
+      folder: 'future',
+      // Says which endpoints act on it: a recipient inside a job, not a mail of
+      // its own, so cancelling and moving go through the bulk routes.
+      kind: 'bulk-recipient',
+      jobId: doc.jobId,
+      to: [doc.email],
+      cc: [],
+      bcc: [],
+      subject: rendered.subject,
+      html: rendered.html,
+      text: rendered.text,
+      preview: String(rendered.text || '').replace(/\s+/g, ' ').trim().slice(0, 140),
+      scheduledAt: doc.scheduledAt ?? job.scheduledAt,
+      createdAt: job.createdAt,
+      status: 'pending',
+      handedOver: false,
+      attachmentCount: job.attachments?.length ?? 0,
+      overdue,
+      error: doc.error ?? (overdue ? 'Its time passed without being sent.' : null),
+      failed: Boolean(doc.error) || overdue,
+    };
+  });
+}
+
+/**
+ * Drops a whole parked job.
+ *
+ * Only while it is still parked: once it is running some of its mail is already
+ * with Resend, and those have to be cancelled one at a time instead.
+ */
+export async function cancelBulkJob(jobId) {
+  const { bulkJobs, bulkRecipients } = getCollections();
+  const job = await bulkJobs.findOne({ _id: jobId });
+  if (!job) throw new ApiError(404, 'Bulk send not found', 'not_found');
+  if (job.status !== 'pending') {
+    throw new ApiError(
+      409,
+      `This bulk send is already ${job.status}, so it cannot be cancelled as a whole.`,
+      'invalid_state',
+    );
+  }
+
+  // Give back a slot per recipient still waiting, on whichever day each was
+  // booked for — they need not all be the same day any more.
+  const waiting = await bulkRecipients.find({ jobId, status: 'pending' }).toArray();
+  for (const recipient of waiting) {
+    const day = recipient.day ?? job.day;
+    if (day) await releaseSlots(day, 1);
+  }
+
+  await bulkRecipients.updateMany(
+    { jobId, status: 'pending' },
+    { $set: { status: 'cancelled' } },
+  );
+  await touchJob(jobId, { status: 'cancelled', finishedAt: new Date().toISOString() });
+  await discardAttachments(job.attachments);
+
+  return { id: jobId, cancelled: waiting.length };
+}
+
+/** Drops one recipient from a parked job, returning its slot to its own day. */
+export async function cancelBulkRecipient(recipientId) {
+  const { bulkJobs, bulkRecipients } = getCollections();
+  const doc = await bulkRecipients.findOne({ _id: recipientId });
+  if (!doc) throw new ApiError(404, 'Recipient not found', 'not_found');
+  if (doc.status !== 'pending') {
+    throw new ApiError(409, `This one is already ${doc.status}`, 'invalid_state');
+  }
+
+  const job = await bulkJobs.findOne({ _id: doc.jobId });
+  const day = doc.day ?? job?.day;
+  if (day) await releaseSlots(day, 1);
+
+  await bulkRecipients.updateOne({ _id: recipientId }, { $set: { status: 'cancelled' } });
+  // The job is now one mail smaller, or empty — in which case nothing is left
+  // to send and it should not sit in the folder claiming otherwise.
+  await bulkJobs.updateOne({ _id: doc.jobId }, { $inc: { 'totals.total': -1 } });
+  const left = await bulkRecipients.countDocuments({ jobId: doc.jobId, status: 'pending' });
+  if (left === 0 && job?.status === 'pending') {
+    await touchJob(doc.jobId, { status: 'cancelled', finishedAt: new Date().toISOString() });
+    await discardAttachments(job.attachments);
+  }
+
+  return { id: recipientId, status: 'cancelled' };
+}
+
+/**
+ * Moves one recipient of a parked job to its own time.
+ *
+ * The slot moves with it: the new day is claimed before the old one is
+ * released, so a concurrent booking cannot take the slot we are about to need.
+ * The rest of the job stays where it was.
+ */
+export async function rescheduleBulkRecipient(recipientId, scheduledAt) {
+  const { bulkJobs, bulkRecipients } = getCollections();
+  const doc = await bulkRecipients.findOne({ _id: recipientId });
+  if (!doc) throw new ApiError(404, 'Recipient not found', 'not_found');
+  if (doc.status !== 'pending') {
+    throw new ApiError(409, `This one is already ${doc.status}`, 'invalid_state');
+  }
+
+  const job = await bulkJobs.findOne({ _id: doc.jobId });
+  const currentDay = doc.day ?? job?.day ?? null;
+  const nextDay = utcDay(scheduledAt);
+
+  if (nextDay !== currentDay) {
+    await reserveSlots(nextDay, 1);
+    if (currentDay) await releaseSlots(currentDay, 1);
+  }
+
+  await bulkRecipients.updateOne(
+    { _id: recipientId },
+    { $set: { scheduledAt, day: nextDay, error: null } },
+  );
+
+  // Its job may have been finished off while this one was still waiting; it has
+  // work again now.
+  if (job && !['pending', 'running'].includes(job.status)) {
+    await touchJob(doc.jobId, { status: 'pending', finishedAt: null });
+  }
+
+  return { id: recipientId, scheduledAt, day: nextDay };
 }
 
 export async function listBulkJobs() {

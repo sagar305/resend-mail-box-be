@@ -70,7 +70,8 @@ describe('dispatchDue', () => {
     assert.equal(sent.length, 1);
     // Still a schedule as far as Resend is concerned: they hold it until 11:30.
     assert.equal(sent[0].scheduledAt, '2026-10-05T11:30:00.000Z');
-    assert.equal((await getScheduled('a')).status, 'scheduled');
+    // Resend owns it now, so this collection no longer keeps a copy.
+    assert.equal(await db.collection('scheduled').findOne({ _id: 'a' }), null);
   });
 
   it('leaves a later day alone', async () => {
@@ -96,10 +97,7 @@ describe('dispatchDue', () => {
     assert.equal(summary.late, 1);
     // Resend rejects a schedule in the past, so it goes out with none at all.
     assert.equal(sent[0].scheduledAt, undefined);
-
-    const doc = await getScheduled('c');
-    assert.equal(doc.status, 'sent');
-    assert.equal(doc.late, true);
+    assert.equal(await db.collection('scheduled').findOne({ _id: 'c' }), null);
   });
 
   it('returns a late mail’s slot, so the ledger and the sent log cannot both count it', async () => {
@@ -148,15 +146,29 @@ describe('dispatchDue', () => {
     assert.match(doc.error, /having a moment/);
   });
 
-  it('picks up a day that was missed entirely', async () => {
-    // Nothing ran on the 4th; the 5th's sweep has to catch it.
+  it('holds a day that was missed entirely rather than sending it unasked', async () => {
+    // Nothing ran on the 4th. Delivering yesterday's message today, without
+    // being asked, is worse than not delivering it — and it would spend today's
+    // quota doing so. It waits to be moved or dropped.
     await reserveSlots('2026-10-04', 1);
     await seedPending({ id: 'h', day: '2026-10-04', scheduledAt: '2026-10-04T11:30:00.000Z' });
 
     const summary = await dispatchDue({ now: NOW });
 
-    assert.equal(summary.handedOver, 1);
-    assert.equal(summary.late, 1);
+    assert.equal(summary.handedOver, 0);
+    assert.equal(sent.length, 0);
+    assert.equal((await getScheduled('h')).status, 'pending');
+  });
+
+  it('marks a mail whose time went by as overdue in Future', async () => {
+    await reserveSlots('2026-10-04', 1);
+    await seedPending({ id: 'o', day: '2026-10-04', scheduledAt: '2026-10-04T11:30:00.000Z' });
+
+    const [row] = await listFuture({ now: NOW.getTime() });
+
+    assert.equal(row.overdue, true);
+    assert.equal(row.failed, true, 'shown in red, like a failed hand-over');
+    assert.match(row.error, /time passed/i);
   });
 
   it('starts a parked bulk job on its delivery day', async () => {
@@ -207,10 +219,12 @@ describe('dispatchDue', () => {
     // Future holds only what is still here. Once Resend has a mail it belongs
     // to the Scheduled folder, which is read from Resend rather than from this
     // collection, so it must not appear in both.
-    const future = await listFuture();
+    const future = await listFuture({ now: NOW.getTime() });
     assert.deepEqual(future.map((mail) => mail.id), ['j']);
     assert.equal(future[0].handedOver, false);
-    assert.equal((await getScheduled('i')).handedOver, true);
+    // Gone from here entirely once handed over — the Scheduled folder reads it
+    // from Resend, so a second copy would only be a second thing to keep right.
+    assert.equal(await db.collection('scheduled').findOne({ _id: 'i' }), null);
   });
 
   it('puts a mail the dispatcher could not place at the top of Future, marked failed', async () => {
@@ -225,7 +239,7 @@ describe('dispatchDue', () => {
 
     await dispatchDue({ now: NOW });
 
-    const future = await listFuture();
+    const future = await listFuture({ now: NOW.getTime() });
     assert.equal(future[0].id, 'k');
     assert.equal(future[0].failed, true);
     assert.match(future[0].error, /quota/i);
