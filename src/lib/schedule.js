@@ -88,7 +88,7 @@ export function parseScheduledAt(value, { now = new Date() } = {}) {
   if (when.getTime() - now.getTime() > horizonMs) {
     throw new ApiError(
       422,
-      `Resend will not schedule further than ${config.scheduling.maxHorizonDays} days ahead`,
+      `Mail cannot be scheduled further than ${config.scheduling.maxHorizonDays} days ahead`,
       'validation_error',
     );
   }

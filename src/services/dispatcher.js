@@ -71,7 +71,7 @@ export async function dispatchDue({ now = new Date() } = {}) {
 
     if (summary.handedOver || summary.failed || summary.jobsStarted) {
       console.log(
-        `Dispatch for ${today}: ${summary.handedOver} handed to Resend` +
+        `Dispatch for ${today}: ${summary.handedOver} sent or queued` +
         `${summary.late ? ` (${summary.late} late)` : ''}` +
         `${summary.failed ? `, ${summary.failed} will retry` : ''}` +
         `${summary.jobsStarted ? `, ${summary.jobsStarted} bulk send(s) started` : ''}`,

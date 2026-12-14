@@ -4,6 +4,7 @@ import { config } from '../config.js';
 import { ApiError } from '../lib/ApiError.js';
 import { resumeInterruptedJobs } from '../services/bulkJobs.js';
 import { dispatchDueExclusive } from '../services/dispatcher.js';
+import { runMailTick } from '../services/mailClient.js';
 
 /*
  * Endpoints for Vercel Cron (see vercel.json). They replace what the long-lived
@@ -34,17 +35,22 @@ cronRouter.use((req, _res, next) => {
 
 const asyncRoute = (handler) => (req, res, next) => handler(req, res, next).catch(next);
 
-// 00:00 UTC: hand the day's scheduled mail to Resend and release parked bulk
+// 00:00 UTC: hand the day's scheduled mail to the sender and release parked bulk
 // sends. Also resumes stalled ones, which is the only resume a Hobby plan gets
 // from cron, since Hobby allows daily schedules only.
 cronRouter.get('/dispatch', asyncRoute(async (_req, res) => {
   const dispatch = await dispatchDueExclusive();
   const resumed = await resumeInterruptedJobs();
-  res.json({ ok: true, dispatch, resumedBulkJobs: resumed });
+  const mail = await runMailTick();
+  res.json({ ok: true, dispatch, resumedBulkJobs: resumed, mail });
 }));
 
 // Every minute: restart any bulk send whose runner stopped (time limit reached
-// or instance killed). The run continues after this response via waitUntil.
+// or instance killed), send held mail that is now due, and pull new arrivals
+// from the SES inbound bucket. The bulk run continues after this response via
+// waitUntil.
 cronRouter.get('/resume-bulk', asyncRoute(async (_req, res) => {
-  res.json({ ok: true, resumedBulkJobs: await resumeInterruptedJobs() });
+  const resumedBulkJobs = await resumeInterruptedJobs();
+  const mail = await runMailTick();
+  res.json({ ok: true, resumedBulkJobs, mail });
 }));

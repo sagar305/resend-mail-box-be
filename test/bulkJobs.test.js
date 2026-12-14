@@ -10,7 +10,7 @@ import {
   resumeInterruptedJobs,
   runJob,
 } from '../src/services/bulkJobs.js';
-import { setMailSender } from '../src/services/resendClient.js';
+import { setMailSender } from '../src/services/mailClient.js';
 import { reserveSlots, slotUsage } from '../src/services/slots.js';
 import { createMemoryDb } from './helpers/memoryDb.js';
 

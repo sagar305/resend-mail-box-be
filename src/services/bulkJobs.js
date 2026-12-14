@@ -7,7 +7,7 @@ import { assertRecipientsResolvable, extractTokens, renderForRecipient } from '.
 import { utcDay } from '../lib/schedule.js';
 import { discardAttachments, loadAttachments, stageAttachments } from './attachmentStore.js';
 import { assertImmediateQuota, noteImmediateSends } from './quota.js';
-import { sendMail } from './resendClient.js';
+import { sendMail } from './mailClient.js';
 import { releaseSlots, reserveSlots } from './slots.js';
 
 /*

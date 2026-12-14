@@ -3,7 +3,7 @@ import './helpers/env.js';
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { isAwaitingSchedule } from '../src/services/resendClient.js';
+import { isAwaitingSchedule } from '../src/services/mailClient.js';
 
 /*
  * The rule that keeps unsent mail out of Sent.

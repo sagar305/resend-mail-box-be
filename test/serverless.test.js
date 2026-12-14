@@ -9,7 +9,7 @@ import { config } from '../src/config.js';
 import { useDatabase } from '../src/db.js';
 import { getBulkJob, resumeInterruptedJobs, runJob } from '../src/services/bulkJobs.js';
 import { dispatchDueExclusive } from '../src/services/dispatcher.js';
-import { setMailSender } from '../src/services/resendClient.js';
+import { setMailSender } from '../src/services/mailClient.js';
 import { createMemoryDb } from './helpers/memoryDb.js';
 
 /*

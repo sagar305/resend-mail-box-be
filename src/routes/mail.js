@@ -29,7 +29,7 @@ import {
   listReceived,
   listSent,
   sendMail,
-} from '../services/resendClient.js';
+} from '../services/mailClient.js';
 import { isRead, markRead, markUnread, withReadState } from '../services/readState.js';
 import {
   cancelScheduledMail,
