@@ -690,6 +690,12 @@ export async function syncInbound({ force = false, max = 25 } = {}) {
     let ingested = 0;
     const objects = await listObjects(config.aws.inboundPrefix, max);
     for (const object of objects) {
+      // SES writes this once when the receipt rule is created, to prove it can
+      // reach the bucket. It is not mail: move it aside instead of listing it.
+      if (object.Key.endsWith('AMAZON_SES_SETUP_NOTIFICATION')) {
+        await moveObject(object.Key, 'processed/AMAZON_SES_SETUP_NOTIFICATION').catch(() => {});
+        continue;
+      }
       try {
         if (await ingestObject(object)) ingested += 1;
       } catch (error) {
