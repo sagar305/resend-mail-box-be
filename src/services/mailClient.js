@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { SESv2Client, SendEmailCommand } from '@aws-sdk/client-sesv2';
 import { simpleParser } from 'mailparser';
-import MailComposer from 'nodemailer/lib/mail-composer/index.js';
+import nodemailer from 'nodemailer';
 import { config } from '../config.js';
 import { getCollections } from '../db.js';
 import { ApiError } from '../lib/ApiError.js';
@@ -34,6 +34,14 @@ import {
  */
 
 const ses = new SESv2Client({ region: config.aws.region });
+
+/*
+ * Builds MIME only — nothing is sent through nodemailer. The package's main
+ * entry is used on purpose: a deep import (nodemailer/lib/…) resolves through
+ * its exports map to a file Vercel's bundler does not trace, which crashed the
+ * function at boot with ERR_MODULE_NOT_FOUND.
+ */
+const mimeBuilder = nodemailer.createTransport({ streamTransport: true, buffer: true });
 
 /* ------------------------------------------------------------------------- */
 /* Errors                                                                    */
@@ -367,7 +375,7 @@ export async function countImmediateSentSince(since, { maxPages = 5 } = {}) {
 
 /** Builds the MIME message and hands it to SES. Returns SES's message id. */
 async function transmit(email, attachments) {
-  const composer = new MailComposer({
+  const { message: raw } = await mimeBuilder.sendMail({
     from: config.mailboxAddress,
     to: email.to,
     cc: email.cc?.length ? email.cc : undefined,
@@ -382,7 +390,6 @@ async function transmit(email, attachments) {
       ...(contentType ? { contentType } : {}),
     })),
   });
-  const raw = await composer.compile().build();
 
   try {
     const result = await ses.send(new SendEmailCommand({
