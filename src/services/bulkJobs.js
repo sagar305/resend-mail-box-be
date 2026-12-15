@@ -429,6 +429,7 @@ async function sendToRecipient(job, recipient, files) {
       text: rendered.text,
       attachments: files,
       scheduledAt: late ? undefined : (sendAt ?? undefined),
+      scheduled: Boolean(sendAt),
     });
     return { sent: true, resendId: id };
   } catch (error) {
