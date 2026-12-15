@@ -382,7 +382,7 @@ export async function countImmediateSentSince(since, { maxPages = 5 } = {}) {
 /** Builds the MIME message and hands it to SES. Returns SES's message id. */
 async function transmit(email, attachments) {
   const { message: raw } = await mimeBuilder.sendMail({
-    from: config.mailboxAddress,
+    from: email.from || config.mailboxAddress,
     to: email.to,
     cc: email.cc?.length ? email.cc : undefined,
     subject: email.subject,
@@ -415,7 +415,9 @@ async function transmit(email, attachments) {
 }
 
 /** Stores a mail's bodies and files in S3 and returns the document to keep. */
-async function recordOutgoing({ to, cc, bcc, subject, html, text, attachments, scheduledAt }) {
+async function recordOutgoing({
+  from, to, cc, bcc, subject, html, text, attachments, scheduledAt,
+}) {
   const id = randomUUID();
   const stored = [];
 
@@ -439,7 +441,7 @@ async function recordOutgoing({ to, cc, bcc, subject, html, text, attachments, s
   return {
     _id: id,
     id,
-    from: config.mailboxAddress,
+    from: from || config.mailboxAddress,
     to,
     cc: cc ?? [],
     bcc: bcc ?? [],
@@ -505,7 +507,7 @@ async function sendScheduledViaResend(payload, hold) {
  * it, so Sent never shows mail that did not leave.
  */
 async function sendViaSes({
-  to, cc, bcc, subject, html, text, attachments, scheduledAt, scheduled = false,
+  from, to, cc, bcc, subject, html, text, attachments, scheduledAt, scheduled = false,
 }) {
   const { sentMail } = getCollections();
   const hold = scheduledAt && new Date(scheduledAt).getTime() > Date.now();
@@ -513,10 +515,12 @@ async function sendViaSes({
   // Mail that came from a schedule (the daily hand-over, a scheduled bulk send)
   // goes through Resend while that temporary switch is on — late ones included.
   if (scheduled && scheduledViaResend()) {
-    return sendScheduledViaResend({ to, cc, bcc, subject, html, text, attachments, scheduledAt }, hold);
+    return sendScheduledViaResend({
+      from, to, cc, bcc, subject, html, text, attachments, scheduledAt,
+    }, hold);
   }
   const doc = await recordOutgoing({
-    to, cc, bcc, subject, html, text, attachments, scheduledAt: hold ? scheduledAt : null,
+    from, to, cc, bcc, subject, html, text, attachments, scheduledAt: hold ? scheduledAt : null,
   });
 
   try {
@@ -529,7 +533,7 @@ async function sendViaSes({
   if (hold) return { id: doc.id };
 
   try {
-    const messageId = await transmit({ to, cc, bcc, subject, html, text }, attachments ?? []);
+    const messageId = await transmit({ from, to, cc, bcc, subject, html, text }, attachments ?? []);
     await sentMail.updateOne(
       { _id: doc._id },
       { $set: { last_event: 'sent', message_id: messageId, sent_at: new Date().toISOString() } },

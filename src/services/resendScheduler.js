@@ -50,8 +50,10 @@ export function scheduledViaResend() {
 }
 
 /** Hands a mail to Resend, which holds it until `scheduledAt` (or sends now). */
-export async function sendThroughResend({ to, cc, bcc, subject, html, text, attachments, scheduledAt }) {
-  const payload = { from: config.mailboxAddress, to, subject };
+export async function sendThroughResend({
+  from, to, cc, bcc, subject, html, text, attachments, scheduledAt,
+}) {
+  const payload = { from: from || config.mailboxAddress, to, subject };
   if (html) payload.html = html;
   if (text) payload.text = text;
   if (cc?.length) payload.cc = cc;
