@@ -122,3 +122,41 @@ describe('held mail', () => {
     await assert.rejects(cancelScheduled('m1'), { status: 409 });
   });
 });
+
+describe('scheduled mail held by Resend (SCHEDULED_MAIL_PROVIDER=resend)', () => {
+  it('is cancelled and moved in Resend, and never claimed by the SES tick', async () => {
+    const { setResendClient } = await import('../src/services/resendScheduler.js');
+    const { sendDueHeldMail } = await import('../src/services/mailClient.js');
+    const calls = [];
+    setResendClient({
+      emails: {
+        cancel: async (id) => { calls.push(['cancel', id]); return { data: {}, error: null }; },
+        update: async (arg) => { calls.push(['update', arg]); return { data: {}, error: null }; },
+      },
+    });
+
+    const { sentMail } = getCollections();
+    const future = new Date(Date.now() + 3_600_000).toISOString();
+    const past = new Date(Date.now() - 60_000).toISOString();
+    await sentMail.insertOne(mail('r1', new Date().toISOString(), {
+      provider: 'resend', resend_id: 'rs-1', last_event: 'scheduled', scheduled_at: future,
+    }));
+    await sentMail.insertOne(mail('r2', new Date().toISOString(), {
+      provider: 'resend', resend_id: 'rs-2', last_event: 'scheduled', scheduled_at: past,
+    }));
+
+    await rescheduleEmail('r1', '2026-12-30T10:00:00.000Z');
+    assert.deepEqual(calls.at(-1), ['update', { id: 'rs-1', scheduledAt: '2026-12-30T10:00:00.000Z' }]);
+
+    // The tick only marks Resend's due mail as sent; it sends nothing itself.
+    const summary = await sendDueHeldMail();
+    assert.deepEqual(summary, { sent: 0, failed: 0 });
+    assert.equal((await sentMail.findOne({ _id: 'r2' })).last_event, 'sent');
+
+    await cancelScheduled('r1');
+    assert.deepEqual(calls.at(-1), ['cancel', 'rs-1']);
+    assert.equal(await sentMail.findOne({ _id: 'r1' }), null);
+
+    setResendClient(null);
+  });
+});

@@ -144,6 +144,7 @@ export async function handOverToResend(doc, { now = new Date() } = {}) {
       text: doc.text,
       attachments,
       scheduledAt: late ? undefined : doc.scheduledAt,
+      scheduled: true,
     });
 
     /*

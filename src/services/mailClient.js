@@ -16,6 +16,12 @@ import {
   putObject,
   signedDownloadUrl,
 } from './mailStorage.js';
+import {
+  cancelInResend,
+  rescheduleInResend,
+  scheduledViaResend,
+  sendThroughResend,
+} from './resendScheduler.js';
 
 /*
  * The mail layer, on Amazon SES.
@@ -446,9 +452,49 @@ async function recordOutgoing({ to, cc, bcc, subject, html, text, attachments, s
     scheduled_at: scheduledAt ?? null,
     last_event: scheduledAt ? 'scheduled' : 'sending',
     message_id: null,
+    provider: 'ses',
     attempts: 0,
     error: null,
   };
+}
+
+/**
+ * Scheduled mail while SCHEDULED_MAIL_PROVIDER=resend: Resend holds it until its
+ * time. It is still recorded in sentMail (provider 'resend'), so it shows in the
+ * Scheduled folder and can be cancelled or moved like any other held mail.
+ */
+async function sendScheduledViaResend(payload, hold) {
+  const { sentMail } = getCollections();
+  const doc = await recordOutgoing({ ...payload, scheduledAt: hold ? payload.scheduledAt : null });
+  doc.provider = 'resend';
+  doc.last_event = hold ? 'scheduled' : 'sending';
+
+  try {
+    await sentMail.insertOne(doc);
+  } catch (error) {
+    await removeStoredMail(doc);
+    throw error;
+  }
+
+  try {
+    const resendId = await sendThroughResend({
+      ...payload,
+      scheduledAt: hold ? payload.scheduledAt : undefined,
+    });
+    await sentMail.updateOne(
+      { _id: doc._id },
+      { $set: {
+        resend_id: resendId,
+        last_event: hold ? 'scheduled' : 'sent',
+        ...(hold ? {} : { sent_at: new Date().toISOString() }),
+      } },
+    );
+    return { id: doc.id };
+  } catch (error) {
+    await sentMail.deleteOne({ _id: doc._id });
+    await removeStoredMail(doc);
+    throw error;
+  }
 }
 
 /**
@@ -458,9 +504,17 @@ async function recordOutgoing({ to, cc, bcc, subject, html, text, attachments, s
  * An immediate send is recorded before it goes and removed again if SES refuses
  * it, so Sent never shows mail that did not leave.
  */
-async function sendViaSes({ to, cc, bcc, subject, html, text, attachments, scheduledAt }) {
+async function sendViaSes({
+  to, cc, bcc, subject, html, text, attachments, scheduledAt, scheduled = false,
+}) {
   const { sentMail } = getCollections();
   const hold = scheduledAt && new Date(scheduledAt).getTime() > Date.now();
+
+  // Mail that came from a schedule (the daily hand-over, a scheduled bulk send)
+  // goes through Resend while that temporary switch is on — late ones included.
+  if (scheduled && scheduledViaResend()) {
+    return sendScheduledViaResend({ to, cc, bcc, subject, html, text, attachments, scheduledAt }, hold);
+  }
   const doc = await recordOutgoing({
     to, cc, bcc, subject, html, text, attachments, scheduledAt: hold ? scheduledAt : null,
   });
@@ -505,6 +559,16 @@ export function sendMail(payload) {
 /** Cancels a held mail. Fails if it has already gone. */
 export async function cancelScheduled(id) {
   const { sentMail } = getCollections();
+
+  const resendHeld = await sentMail.findOne({ _id: id, provider: 'resend', last_event: 'scheduled' });
+  if (resendHeld) {
+    // Resend first: if it refuses (already sent), the record stays as it is.
+    await cancelInResend(resendHeld.resend_id);
+    await sentMail.deleteOne({ _id: id });
+    await removeStoredMail(resendHeld);
+    return;
+  }
+
   const email = await sentMail.findOneAndUpdate(
     { _id: id, last_event: 'scheduled' },
     { $set: { last_event: 'cancelled' } },
@@ -517,6 +581,9 @@ export async function cancelScheduled(id) {
 /** Moves a held mail to a new time. */
 export async function rescheduleEmail(id, scheduledAt) {
   const { sentMail } = getCollections();
+  const resendHeld = await sentMail.findOne({ _id: id, provider: 'resend', last_event: 'scheduled' });
+  if (resendHeld) await rescheduleInResend(resendHeld.resend_id, scheduledAt);
+
   const result = await sentMail.updateOne(
     { _id: id, last_event: 'scheduled' },
     { $set: { scheduled_at: scheduledAt, error: null } },
@@ -547,9 +614,16 @@ export async function sendDueHeldMail({ now = new Date(), max = 50 } = {}) {
     { $set: { last_event: 'scheduled' } },
   );
 
+  // Mail Resend holds goes out on Resend's side; once its time has passed it is
+  // simply marked sent here so it moves from Scheduled to Sent.
+  await sentMail.updateMany(
+    { provider: 'resend', last_event: 'scheduled', scheduled_at: { $lte: nowIso } },
+    { $set: { last_event: 'sent', sent_at: nowIso } },
+  );
+
   for (let index = 0; index < max; index += 1) {
     const email = await sentMail.findOneAndUpdate(
-      { last_event: 'scheduled', scheduled_at: { $lte: nowIso } },
+      { last_event: 'scheduled', scheduled_at: { $lte: nowIso }, provider: { $ne: 'resend' } },
       { $set: { last_event: 'sending', claimed_at: nowIso }, $inc: { attempts: 1 } },
       { sort: { scheduled_at: 1 }, returnDocument: 'after' },
     );

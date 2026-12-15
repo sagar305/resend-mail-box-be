@@ -29,6 +29,7 @@
     "jsonwebtoken": "^9.0.3",
     "mailparser": "^3.15.5",
     "mongodb": "^7.5.0",
-    "nodemailer": "^10.6.7"
+    "nodemailer": "^10.6.7",
+    "resend": "^6.45.0"
   }
 }
