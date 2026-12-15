@@ -86,6 +86,7 @@ export async function scheduleMail(payload) {
     const doc = {
       _id: id,
       day,
+      from: payload.from ?? null,
       to: payload.to,
       cc: payload.cc,
       bcc: payload.bcc,
@@ -136,6 +137,7 @@ export async function handOverToResend(doc, { now = new Date() } = {}) {
   try {
     const attachments = await loadAttachments(doc.attachments);
     const { id: resendId } = await sendMail({
+      from: doc.from ?? undefined,
       to: doc.to,
       cc: doc.cc ?? [],
       bcc: doc.bcc ?? [],
