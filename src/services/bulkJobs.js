@@ -111,7 +111,7 @@ async function touchJob(jobId, fields) {
  * rest, which is worse than refusing it outright.
  */
 export async function createBulkJob({
-  subject, html, text, recipients, attachments, scheduledAt, columns,
+  from, subject, html, text, recipients, attachments, scheduledAt, columns,
 }) {
   if (!Array.isArray(recipients) || !recipients.length) {
     throw new ApiError(422, 'A bulk send needs at least one recipient', 'validation_error');
@@ -164,6 +164,7 @@ export async function createBulkJob({
       // that day's Resend quota rather than in whichever day it was created.
       // The dispatcher releases it; anything due today runs now.
       status: parked ? 'pending' : 'running',
+      from: from ?? null,
       subject,
       html,
       text,
@@ -419,6 +420,7 @@ async function sendToRecipient(job, recipient, files) {
 
   try {
     const { id } = await sendMail({
+      from: job.from ?? undefined,
       to: [recipient.email],
       // A bulk send never carries cc or bcc: copying a fixed address onto every
       // one of these mails would leak the list and defeat the whole feature.

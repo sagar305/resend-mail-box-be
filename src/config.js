@@ -211,6 +211,43 @@ const bulk = {
 // The cap is now derived from the quota, so the two cannot disagree by
 // construction — the clamp above is what guarantees it.
 
+function readMailboxAddresses() {
+  const raw = process.env.MAILBOX_ADDRESSES || process.env.MAILBOX_ADDRESS;
+  if (!raw) {
+    throw new Error(
+      'Missing required environment variable: MAILBOX_ADDRESSES (or MAILBOX_ADDRESS). '
+      + 'Copy .env.example to .env and fill it in.',
+    );
+  }
+  // Same splitting rule as lib/fromAddress.js; inlined because that module
+  // imports this one.
+  const parts = [];
+  let current = '';
+  let inQuotes = false;
+  let inAngle = false;
+  for (const char of raw) {
+    if (char === '"') inQuotes = !inQuotes;
+    else if (char === '<' && !inQuotes) inAngle = true;
+    else if (char === '>' && !inQuotes) inAngle = false;
+    if (char === ',' && !inQuotes && !inAngle) {
+      if (current.trim()) parts.push(current.trim());
+      current = '';
+    } else {
+      current += char;
+    }
+  }
+  if (current.trim()) parts.push(current.trim());
+  for (const address of parts) {
+    const email = (address.match(/<([^>]+)>/)?.[1] ?? address).trim();
+    if (!/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(email)) {
+      throw new Error(`MAILBOX_ADDRESSES has an entry that is not an email address: "${address}"`);
+    }
+  }
+  return parts;
+}
+
+const mailboxAddresses = readMailboxAddresses();
+
 export const config = {
   port: Number(process.env.PORT || 4000),
   corsOrigins,
@@ -244,7 +281,13 @@ export const config = {
 
   // The address every outgoing mail is sent from. Accepts a bare address
   // ("me@example.com") or one with a display name ("Me <me@example.com>").
-  mailboxAddress: required('MAILBOX_ADDRESS'),
+  /*
+   * Every address the portal may send from. MAILBOX_ADDRESSES takes a comma
+   * separated list ("Sagar <sagar@x.com>, Support <support@x.com>"); the first
+   * is the default. MAILBOX_ADDRESS alone still works as a list of one.
+   */
+  mailboxAddresses,
+  mailboxAddress: mailboxAddresses[0],
 
   auth: {
     user: required('MAILBOX_USER'),

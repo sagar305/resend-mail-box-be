@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { describeAddresses, resolveFrom } from '../lib/fromAddress.js';
 import { config } from '../config.js';
 import { ApiError } from '../lib/ApiError.js';
 import { attachmentLimits, parseAttachments } from '../lib/attachments.js';
@@ -115,6 +116,7 @@ mailRouter.get('/limits', asyncRoute(async (req, res) => {
     },
     quota,
     bulk: { maxRecipients: config.bulk.maxRecipients },
+    addresses: describeAddresses(),
   });
 }));
 
@@ -213,6 +215,7 @@ mailRouter.patch('/scheduled/:id', asyncRoute(async (req, res) => {
 mailRouter.post('/bulk', asyncRoute(async (req, res) => {
   const body = req.body ?? {};
   const job = await createBulkJob({
+    from: resolveFrom(body.from),
     subject: String(body.subject ?? '').trim(),
     html: String(body.html ?? ''),
     text: body.text ? String(body.text) : htmlToText(String(body.html ?? '')),

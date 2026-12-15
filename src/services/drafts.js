@@ -10,6 +10,7 @@ function toDraft(doc) {
   return {
     id: doc._id,
     folder: 'drafts',
+    from: doc.from ?? null,
     to: doc.to ?? [],
     cc: doc.cc ?? [],
     bcc: doc.bcc ?? [],
@@ -23,6 +24,7 @@ function toDraft(doc) {
 
 function toDocument(payload) {
   return {
+    from: payload.from ?? null,
     to: payload.to,
     cc: payload.cc,
     bcc: payload.bcc,
