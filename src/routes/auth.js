@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { describeAddresses } from '../lib/fromAddress.js';
 import { Router } from 'express';
 import { config } from '../config.js';
 import { ApiError } from '../lib/ApiError.js';
@@ -26,7 +27,7 @@ authRouter.post('/login', (req, res, next) => {
     }
 
     issueSession(res, config.auth.user);
-    res.json({ user: { username: config.auth.user }, mailboxAddress: config.mailboxAddress });
+    res.json({ user: { username: config.auth.user }, mailboxAddress: config.mailboxAddress, mailboxAddresses: describeAddresses() });
   } catch (error) {
     next(error);
   }
@@ -45,5 +46,5 @@ authRouter.get('/me', (req, res) => {
   }
   // Every page load hits this, so it is the main place a session gets extended.
   refreshSessionIfStale(res, session);
-  res.json({ user: { username: session.sub }, mailboxAddress: config.mailboxAddress });
+  res.json({ user: { username: session.sub }, mailboxAddress: config.mailboxAddress, mailboxAddresses: describeAddresses() });
 });

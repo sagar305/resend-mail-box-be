@@ -1,4 +1,5 @@
 import { ApiError } from './ApiError.js';
+import { resolveFrom } from './fromAddress.js';
 
 // Deliberately permissive: Resend does the authoritative validation, this only
 // catches obvious typos before we spend an API call on them.
@@ -62,6 +63,7 @@ export function parsePagination(query) {
 }
 
 export function normalizeComposePayload(body) {
+  const from = resolveFrom(body.from);
   const to = parseRecipients(body.to, 'to');
   const cc = parseRecipients(body.cc, 'cc');
   const bcc = parseRecipients(body.bcc, 'bcc');
@@ -69,6 +71,7 @@ export function normalizeComposePayload(body) {
   const html = String(body.html ?? '');
 
   return {
+    from,
     to,
     cc,
     bcc,
