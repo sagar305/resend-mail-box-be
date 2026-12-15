@@ -43,6 +43,10 @@ export function getCollections() {
     scheduleCounters: database.collection('scheduleCounters'),
     bulkJobs: database.collection('bulkJobs'),
     bulkRecipients: database.collection('bulkRecipients'),
+    // Every outgoing mail: sent, or held by us until its scheduled time.
+    sentMail: database.collection('sentMail'),
+    // Every message ingested from the SES inbound bucket.
+    receivedMail: database.collection('receivedMail'),
     // Cross-instance mutexes for work that must not overlap (the daily dispatch).
     locks: database.collection('locks'),
   };
@@ -120,7 +124,9 @@ export async function connectDb() {
     await client.connect();
     useDatabase(client.db(config.mongoDbName));
 
-    const { drafts, scheduled, bulkJobs, bulkRecipients } = getCollections();
+    const {
+      drafts, scheduled, bulkJobs, bulkRecipients, sentMail, receivedMail,
+    } = getCollections();
     // Drafts are always listed most-recently-edited first.
     await drafts.createIndex({ updatedAt: -1 });
     // The Scheduled folder lists what is due soonest first, and both the ledger
@@ -132,6 +138,11 @@ export async function connectDb() {
     await bulkJobs.createIndex({ status: 1, day: 1 });
     // The sender claims work with findOneAndUpdate on exactly this pair.
     await bulkRecipients.createIndex({ jobId: 1, status: 1 });
+    // Both mail logs page newest first by this pair.
+    await sentMail.createIndex({ created_at: -1, _id: -1 });
+    await receivedMail.createIndex({ created_at: -1, _id: -1 });
+    // The minute tick finds held mail that is due by exactly this pair.
+    await sentMail.createIndex({ last_event: 1, scheduled_at: 1 });
 
     return database;
   } catch (error) {

@@ -3,7 +3,7 @@ import { getCollections } from '../db.js';
 import { ApiError } from '../lib/ApiError.js';
 import { utcDay } from '../lib/schedule.js';
 import { discardAttachments, loadAttachments, stageAttachments } from './attachmentStore.js';
-import { cancelScheduled, getSent, rescheduleEmail, sendMail } from './resendClient.js';
+import { cancelScheduled, getSent, rescheduleEmail, sendMail } from './mailClient.js';
 import { releaseSlots, reserveSlots } from './slots.js';
 
 /*

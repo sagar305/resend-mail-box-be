@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { assertSendable, normalizeComposePayload } from '../lib/validation.js';
 import { createDraft, deleteDraft, getDraft, listDrafts, updateDraft } from '../services/drafts.js';
-import { sendMail } from '../services/resendClient.js';
+import { sendMail } from '../services/mailClient.js';
 
 export const draftsRouter = Router();
 

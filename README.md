@@ -1,5 +1,10 @@
 # resend-mail-box-be
 
+> **Now on AWS SES.** The backend no longer uses Resend: it sends through Amazon SES
+> and receives through an SES receipt rule into S3. For the AWS side and every new
+> environment variable, follow [AWS_SES_SETUP.md](./AWS_SES_SETUP.md). The
+> Resend steps below are out of date.
+
 Backend for the Resend mailbox portal. It wraps the Resend API so a single
 logged-in user can read received mail, browse sent mail, compose and send, and
 keep drafts.

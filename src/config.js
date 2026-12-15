@@ -45,9 +45,9 @@ function parseMegabytes(value, fallback, name) {
   return Math.round(megabytes * MB);
 }
 
-// Resend's hard ceiling is 40 MB per email measured AFTER base64 encoding, which
-// is what our own limits below have to stay under once inflated by 4/3.
-const RESEND_MAX_ENCODED_BYTES = 40 * MB;
+// SES's ceiling is 40 MB per message measured AFTER base64 encoding, which is
+// what our own limits below have to stay under once inflated by 4/3.
+const SES_MAX_ENCODED_BYTES = 40 * MB;
 
 const attachments = {
   maxCount: Number(process.env.MAX_ATTACHMENT_COUNT || 10),
@@ -55,7 +55,7 @@ const attachments = {
   maxTotalBytes: parseMegabytes(process.env.MAX_ATTACHMENTS_TOTAL_MB, 20, 'MAX_ATTACHMENTS_TOTAL_MB'),
   /**
    * Extensions the big mailbox providers (Gmail, Outlook) reject outright.
-   * Resend itself accepts them, so this is our policy, not the API's — but a mail
+   * SES itself accepts most of them, so this is our policy, not the API's — but a mail
    * that is guaranteed to bounce is worth refusing before it costs an API call.
    */
   blockedExtensions: [
@@ -93,10 +93,10 @@ if (!Number.isInteger(attachments.maxCount) || attachments.maxCount < 1) {
   throw new Error(`MAX_ATTACHMENT_COUNT must be a positive integer (got "${process.env.MAX_ATTACHMENT_COUNT}")`);
 }
 // Base64 costs 4 bytes per 3, so the encoded payload is what has to fit in 40 MB.
-if (Math.ceil(attachments.maxTotalBytes / 3) * 4 > RESEND_MAX_ENCODED_BYTES) {
+if (Math.ceil(attachments.maxTotalBytes / 3) * 4 > SES_MAX_ENCODED_BYTES) {
   throw new Error(
     `MAX_ATTACHMENTS_TOTAL_MB is too large: ${(attachments.maxTotalBytes / MB).toFixed(1)} MB of files ` +
-    'exceeds 40 MB once base64 encoded, which Resend rejects. Use 30 or less.',
+    'exceeds 40 MB once base64 encoded, which SES rejects. Use 30 or less.',
   );
 }
 
@@ -109,6 +109,15 @@ function parsePositiveInt(value, fallback, name) {
   return number;
 }
 
+/**
+ * Reads the new name, falling back to the old RESEND_* one so an existing
+ * deployment keeps its settings after the switch to SES.
+ */
+function envWithFallback(name, legacyName) {
+  const value = process.env[name];
+  return value === undefined || value === '' ? process.env[legacyName] : value;
+}
+
 function parsePositiveIntOrZero(value, fallback, name) {
   if (value === '0') return 0;
   return parsePositiveInt(value, fallback, name);
@@ -118,7 +127,9 @@ const quota = {
   // Resend has no endpoint that reports remaining quota, so the plan's daily
   // allowance is configured here. Confirmed to be a UTC calendar day, which is
   // why every window in this app is UTC.
-  dailyLimit: parsePositiveInt(process.env.RESEND_DAILY_QUOTA, 100, 'RESEND_DAILY_QUOTA'),
+  dailyLimit: parsePositiveInt(
+    envWithFallback('DAILY_SEND_QUOTA', 'RESEND_DAILY_QUOTA'), 200, 'DAILY_SEND_QUOTA',
+  ),
   /*
    * Held back from scheduling, never bookable in advance.
    *
@@ -127,12 +138,14 @@ const quota = {
    * against the quota too, one apiece. Letting schedules claim the whole hundred
    * would mean a fully booked date silently rejects your inbox.
    */
-  reserve: parsePositiveInt(process.env.RESEND_DAILY_RESERVE, 20, 'RESEND_DAILY_RESERVE'),
+  reserve: parsePositiveInt(
+    envWithFallback('DAILY_SEND_RESERVE', 'RESEND_DAILY_RESERVE'), 20, 'DAILY_SEND_RESERVE',
+  ),
 };
 
 if (quota.reserve >= quota.dailyLimit) {
   throw new Error(
-    `RESEND_DAILY_RESERVE (${quota.reserve}) must be below RESEND_DAILY_QUOTA ` +
+    `DAILY_SEND_RESERVE (${quota.reserve}) must be below DAILY_SEND_QUOTA ` +
     `(${quota.dailyLimit}), or nothing could ever be scheduled.`,
   );
 }
@@ -171,7 +184,9 @@ if (configuredPerDay > schedulablePerDay) {
 const bulk = {
   // Resend's default rate limit is 2 requests/second per team. Sending is paced
   // to stay under it rather than sprinting into a 429 and backing off.
-  sendsPerSecond: parsePositiveInt(process.env.RESEND_SENDS_PER_SECOND, 2, 'RESEND_SENDS_PER_SECOND'),
+  sendsPerSecond: parsePositiveInt(
+    envWithFallback('SENDS_PER_SECOND', 'RESEND_SENDS_PER_SECOND'), 1, 'SENDS_PER_SECOND',
+  ),
   // A ceiling on one job, independent of the daily caps. Guards against a pasted
   // spreadsheet of ten thousand rows becoming a job we then have to explain.
   maxRecipients: parsePositiveInt(process.env.MAX_BULK_RECIPIENTS, 500, 'MAX_BULK_RECIPIENTS'),
@@ -202,7 +217,17 @@ export const config = {
   // Railway (and most PaaS) terminate TLS at a proxy, so trust its headers.
   trustProxy: parseBoolean(process.env.TRUST_PROXY, isProduction),
 
-  resendApiKey: required('RESEND_API_KEY'),
+  // Credentials come from the AWS SDK's default chain: AWS_ACCESS_KEY_ID and
+  // AWS_SECRET_ACCESS_KEY in the environment, or an attached IAM role.
+  aws: {
+    region: required('AWS_REGION'),
+    // Holds bodies, attachments and the raw mail SES receives.
+    bucket: required('MAIL_BUCKET'),
+    // Where the SES receipt rule writes incoming mail inside that bucket.
+    inboundPrefix: process.env.INBOUND_PREFIX || 'inbound/',
+    // Optional: an SES configuration set for event publishing (bounces etc.).
+    configurationSet: process.env.SES_CONFIGURATION_SET || null,
+  },
 
   // The address every outgoing mail is sent from. Accepts a bare address
   // ("me@example.com") or one with a display name ("Me <me@example.com>").

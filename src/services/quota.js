@@ -1,7 +1,7 @@
 import { config } from '../config.js';
 import { ApiError } from '../lib/ApiError.js';
 import { nextUtcMidnight, startOfUtcDay, utcDay } from '../lib/schedule.js';
-import { countImmediateSentSince } from './resendClient.js';
+import { countImmediateSentSince } from './mailClient.js';
 import { slotUsage } from './slots.js';
 
 /*
@@ -121,7 +121,7 @@ export async function assertImmediateQuota(count) {
 
   throw new ApiError(
     429,
-    `This needs ${count} sends but only ${usage.remaining} of today's ${usage.limit} Resend ` +
+    `This needs ${count} sends but only ${usage.remaining} of today's ${usage.limit} ` +
     `emails are left${usage.exact ? '' : ' (at least — the count could not be fully read)'}.` +
     `${committed} The allowance resets at midnight UTC.`,
     'daily_quota_exceeded',

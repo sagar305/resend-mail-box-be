@@ -1,7 +1,7 @@
 {
   "name": "resend-mail-box-be",
   "version": "1.0.0",
-  "description": "Backend for the Resend mailbox portal: send mail, browse sent/received mail, and manage drafts.",
+  "description": "Backend for the mailbox portal: send and receive mail through Amazon SES, browse sent/received mail, and manage drafts.",
   "main": "src/server.js",
   "type": "module",
   "scripts": {
@@ -18,13 +18,17 @@
   },
   "license": "ISC",
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1189.0",
+    "@aws-sdk/client-sesv2": "^3.1189.0",
+    "@aws-sdk/s3-request-presigner": "^3.1189.0",
     "@vercel/functions": "^3.10.5",
     "cookie-parser": "^1.4.7",
     "cors": "^2.8.6",
     "dotenv": "^17.4.2",
     "express": "^5.2.1",
     "jsonwebtoken": "^9.0.3",
+    "mailparser": "^3.15.5",
     "mongodb": "^7.5.0",
-    "resend": "^6.18.0"
+    "nodemailer": "^10.6.7"
   }
 }

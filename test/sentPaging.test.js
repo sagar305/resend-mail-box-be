@@ -3,7 +3,7 @@ import './helpers/env.js';
 import assert from 'node:assert/strict';
 import { afterEach, describe, it } from 'node:test';
 
-import { listSent, setMailLister } from '../src/services/resendClient.js';
+import { listSent, setMailLister } from '../src/services/mailClient.js';
 
 /*
  * Sent has to show everything ever sent, not just what is left after a page is
