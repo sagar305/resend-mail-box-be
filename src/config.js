@@ -266,19 +266,6 @@ export const config = {
     configurationSet: process.env.SES_CONFIGURATION_SET || null,
   },
 
-  // Temporary: send scheduled mail through Resend while SES is in the sandbox.
-  // SCHEDULED_MAIL_PROVIDER=resend needs RESEND_API_KEY; anything else means SES.
-  scheduledMail: (() => {
-    const provider = (process.env.SCHEDULED_MAIL_PROVIDER || 'ses').toLowerCase();
-    if (provider !== 'ses' && provider !== 'resend') {
-      throw new Error(`SCHEDULED_MAIL_PROVIDER must be ses or resend (got "${provider}")`);
-    }
-    return {
-      provider,
-      resendApiKey: provider === 'resend' ? required('RESEND_API_KEY') : null,
-    };
-  })(),
-
   // The address every outgoing mail is sent from. Accepts a bare address
   // ("me@example.com") or one with a display name ("Me <me@example.com>").
   /*
