@@ -106,7 +106,7 @@ describe('parseScheduledAt', () => {
     );
   });
 
-  it('rejects a time beyond the 30 day horizon Resend allows', () => {
+  it('rejects a time beyond the 30 day scheduling horizon', () => {
     assert.throws(
       () => parseScheduledAt('2026-09-20T09:00:00Z', { now: NOW }),
       (error) => error instanceof ApiError && /30 days/.test(error.message),

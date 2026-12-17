@@ -16,8 +16,8 @@ import { releaseSlots, reserveSlots } from './slots.js';
  *
  * The shape of this file is set by three constraints.
  *
- * Resend's rate limit is two requests a second, so sixty recipients take about
- * thirty seconds — far too long to hold an HTTP request open. The work happens
+ * Sending is paced (SENDS_PER_SECOND, one a second by default), so sixty
+ * recipients take about a minute — far too long to hold an HTTP request open. The work happens
  * after the response, and progress is polled.
  *
  * There is no queue and no worker process. On Railway server.js is a single
@@ -104,7 +104,7 @@ async function touchJob(jobId, fields) {
 /**
  * Creates a job and starts it.
  *
- * The order of the checks matters. Quota is asked of Resend before anything is
+ * The order of the checks matters. Quota is checked before anything is
  * written, because it is the check most likely to refuse and the cheapest to
  * unwind. Scheduled slots are claimed next, all or nothing — a job that only
  * half fits under the daily cap would mail some of the list and abandon the
@@ -147,7 +147,7 @@ export async function createBulkJob({
 
   // Parked only if its day is still ahead. A job scheduled for later today has
   // already missed this morning's dispatch, and today is its right quota day
-  // anyway, so it runs now and Resend holds each mail until its time.
+  // anyway, so it runs now and the sent log holds each mail until its time.
   const parked = Boolean(day) && day > utcDay(new Date());
 
   const jobId = randomUUID();
@@ -161,7 +161,7 @@ export async function createBulkJob({
     await bulkJobs.insertOne({
       _id: jobId,
       // A scheduled job is parked until its delivery day, so its sends land in
-      // that day's Resend quota rather than in whichever day it was created.
+      // that day's quota rather than in whichever day it was created.
       // The dispatcher releases it; anything due today runs now.
       status: parked ? 'pending' : 'running',
       from: from ?? null,
@@ -411,10 +411,9 @@ async function sendToRecipient(job, recipient, files) {
   const sendAt = recipient.scheduledAt ?? job.scheduledAt ?? null;
 
   /*
-   * Resend rejects a schedule in the past, so a send whose time has already
-   * gone by — its dispatch was missed and it is being caught up later — goes
-   * out immediately rather than failing validation. Same rule as the
-   * single-mail hand-over in services/scheduled.js.
+   * A send whose time has already gone by — its dispatch was missed and it is
+   * being caught up later — goes out immediately rather than being held. Same
+   * rule as the single-mail hand-over in services/scheduled.js.
    */
   const late = Boolean(sendAt) && new Date(sendAt).getTime() <= Date.now();
 
@@ -566,7 +565,7 @@ export async function listParkedBulkRecipients() {
  * Drops a whole parked job.
  *
  * Only while it is still parked: once it is running some of its mail is already
- * with Resend, and those have to be cancelled one at a time instead.
+ * in the sent log, and those have to be cancelled one at a time instead.
  */
 export async function cancelBulkJob(jobId) {
   const { bulkJobs, bulkRecipients } = getCollections();

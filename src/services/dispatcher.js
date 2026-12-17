@@ -3,20 +3,21 @@ import { getCollections } from '../db.js';
 import { nextUtcMidnight, utcDay } from '../lib/schedule.js';
 import { startBulkJob } from './bulkJobs.js';
 import { clearQuotaCache } from './quota.js';
-import { findDueForDispatch, handOverToResend } from './scheduled.js';
+import { findDueForDispatch, handOver } from './scheduled.js';
 
 /*
  * The daily hand-over.
  *
- * Mail is booked into MongoDB and only reaches Resend on the day it goes out.
- * This is what moves it, once a day, at 00:00 UTC — from a timer on a long-lived
- * server, or from the Vercel cron calling GET /api/cron/dispatch.
+ * Mail is booked into MongoDB and only reaches the sent log on the day it goes
+ * out. This is what moves it, once a day, at 00:00 UTC — from a timer on a
+ * long-lived server, or from the Vercel cron calling GET /api/cron/dispatch.
  *
- * Why that instant and not local midnight: Resend's quota is a UTC calendar day,
- * so 00:00 UTC is the moment a date's allowance resets. Running at midnight IST
- * would mean calling Resend at 18:30 UTC the day before, spending the previous
- * day's quota on the next day's mail — the exact problem booking-on-the-day is
- * meant to solve. It therefore fires at 05:30 IST, and the UI says so.
+ * Why that instant and not local midnight: this app counts its daily quota per
+ * UTC calendar day, so 00:00 UTC is the moment a date's allowance resets. Running
+ * at midnight IST would mean handing over at 18:30 UTC the day before, spending
+ * the previous day's quota on the next day's mail — the exact problem
+ * booking-on-the-day is meant to solve. It therefore fires at 05:30 IST, and the
+ * UI says so.
  *
  * It also sweeps on boot. A redeploy or an outage across midnight would otherwise
  * skip a day entirely, and the sweep picks up anything still pending whose day has
@@ -43,13 +44,13 @@ export async function dispatchDue({ now = new Date() } = {}) {
 
   try {
     const due = await findDueForDispatch(today);
-    // Each hand-over is one Resend call, so they are paced the same way bulk
+    // A late hand-over is an SES send, so they are paced the same way bulk
     // sending is rather than fired off in a burst against the rate limit.
     const intervalMs = Math.ceil(1000 / config.bulk.sendsPerSecond);
 
     for (const doc of due) {
       const startedAt = Date.now();
-      const result = await handOverToResend(doc, { now });
+      const result = await handOver(doc, { now });
 
       if (result.handedOver) {
         summary.handedOver += 1;
@@ -92,7 +93,7 @@ const DISPATCH_LOCK_MS = 10 * 60_000;
  * The in-process `running` flag is enough for a single server. On Vercel each
  * cron call may land on a different instance, and Vercel may deliver the same
  * cron event twice; two sweeps reading the same pending mail would both hand it
- * to Resend. A lock document in Mongo closes that gap. It expires on its own, so
+ * over. A lock document in Mongo closes that gap. It expires on its own, so
  * an instance killed mid-sweep cannot block tomorrow's.
  */
 export async function dispatchDueExclusive(options) {

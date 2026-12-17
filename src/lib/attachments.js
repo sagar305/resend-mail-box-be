@@ -51,7 +51,7 @@ function normalizeContent(value, filename) {
 }
 
 /**
- * Validates the compose form's `attachments` and returns them ready for Resend.
+ * Validates the compose form's `attachments` and returns them ready to send.
  * The limits are `config.attachments`, the same numbers `GET /api/mail/limits`
  * hands the frontend, so client-side checks and these cannot drift apart.
  */
@@ -90,7 +90,7 @@ export function parseAttachments(value) {
     return {
       filename,
       content,
-      // Resend derives the type from the filename when it is absent, which beats
+      // nodemailer derives the type from the filename when it is absent, which beats
       // forwarding something malformed a browser handed us.
       ...(MIME_PATTERN.test(contentType) ? { contentType } : {}),
     };

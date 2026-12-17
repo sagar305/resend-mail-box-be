@@ -5,7 +5,7 @@ import { countImmediateSentSince } from './mailClient.js';
 import { slotUsage } from './slots.js';
 
 /*
- * How much of a given date's Resend allowance is committed.
+ * How much of a given date's sending allowance (DAILY_SEND_QUOTA) is committed.
  *
  * Accounted per DELIVERY day, not per the day the API call was made. That is what
  * lets a week of mail be laid out over a weekend: fifty for Monday and fifty for
@@ -16,16 +16,15 @@ import { slotUsage } from './slots.js';
  *
  *   scheduled  — the ledger, keyed by delivery day. Authoritative, and the only
  *                thing that can know about a date that has not arrived yet.
- *   immediate  — Resend's own sent log, counting only mail with no scheduled_at.
- *                Asking Resend rather than tallying our own sends is what closes
- *                the gap if the API key is used anywhere else.
+ *   immediate  — the sent log (sentMail), counting only mail with no
+ *                scheduled_at.
  *
  * The exclusion of scheduled mail from the log count is what keeps them from
  * overlapping: a scheduled mail is in the ledger under the day it goes out, and
  * in the log under the day it was created. Counting both would charge it twice.
  *
- * Received mail also spends the quota, one apiece, and is not counted here. The
- * reserve exists to absorb it — see config.quota.reserve.
+ * The reserve keeps part of each day free for mail sent by hand — see
+ * config.quota.reserve.
  */
 
 const CACHE_TTL_MS = 30_000;
@@ -39,7 +38,7 @@ export function clearQuotaCache() {
 
 /**
  * Immediate sends only ever land on the day they are made, so a date other than
- * today has none — and there is nothing to ask Resend about.
+ * today has none — and there is nothing to count.
  */
 async function immediateUsage(day) {
   if (day !== utcDay(new Date())) return { count: 0, complete: true };
@@ -108,7 +107,7 @@ export function noteImmediateSends(count) {
  * Immediate sends may spend the reserve — that is what it is for. Only scheduling
  * is held to the lower per-date cap, which the slot ledger enforces.
  *
- * Checked up front rather than discovered mid-flight: sending until Resend says
+ * Checked up front rather than discovered mid-flight: sending until SES says
  * no leaves a job half delivered and a person reading a report to find out.
  */
 export async function assertImmediateQuota(count) {

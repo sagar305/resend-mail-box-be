@@ -36,7 +36,7 @@ export function getCollections() {
   return {
     drafts: database.collection('drafts'),
     readReceipts: database.collection('readReceipts'),
-    // One document per scheduled email, keyed by the Resend id.
+    // One document per scheduled email not yet handed to the sent log.
     scheduled: database.collection('scheduled'),
     // One document per UTC day holding the reserved-slot count. Separate from
     // `scheduled` so a slot can be claimed atomically before the send is made.
@@ -56,7 +56,7 @@ export function getCollections() {
  * Where attachments wait while their mail does.
  *
  * Used by bulk jobs as they drain, and by scheduled mail across the days between
- * being booked and being handed to Resend. They cannot ride in the owning
+ * being booked and being handed over. They cannot ride in the owning
  * document: 20 MB of files is ~27 MB base64 encoded, against Mongo's 16 MB
  * per-document ceiling — the same wall the drafts feature hits, which is why a
  * draft is saved without its attachments. GridFS chunks them instead, so a mail

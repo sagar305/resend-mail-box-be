@@ -15,7 +15,7 @@ import { createMemoryDb } from './helpers/memoryDb.js';
 /*
  * The daily hand-over.
  *
- * Mail is booked into Mongo and only reaches Resend on the day it goes out, so
+ * Mail is booked into Mongo and only reaches the sent log on the day it goes out, so
  * the properties worth pinning down are: nothing leaves early, everything due
  * leaves, a missed midnight still gets the mail out, and no sweep ever hands the
  * same mail over twice.
@@ -68,9 +68,9 @@ describe('dispatchDue', () => {
 
     assert.equal(summary.handedOver, 1);
     assert.equal(sent.length, 1);
-    // Still a schedule as far as Resend is concerned: they hold it until 11:30.
+    // Still a schedule in the sent log: it is held until 11:30.
     assert.equal(sent[0].scheduledAt, '2026-10-05T11:30:00.000Z');
-    // Resend owns it now, so this collection no longer keeps a copy.
+    // The sent log owns it now, so this collection no longer keeps a copy.
     assert.equal(await db.collection('scheduled').findOne({ _id: 'a' }), null);
   });
 
@@ -95,7 +95,7 @@ describe('dispatchDue', () => {
 
     assert.equal(summary.handedOver, 1);
     assert.equal(summary.late, 1);
-    // Resend rejects a schedule in the past, so it goes out with none at all.
+    // Its time has passed, so it goes out at once with no schedule at all.
     assert.equal(sent[0].scheduledAt, undefined);
     assert.equal(await db.collection('scheduled').findOne({ _id: 'c' }), null);
   });
@@ -106,7 +106,7 @@ describe('dispatchDue', () => {
 
     await dispatchDue({ now: new Date('2026-10-05T14:00:00.000Z') });
 
-    // It went out with no scheduled_at, so Resend's log now counts it as an
+    // It went out with no scheduled_at, so the sent log now counts it as an
     // immediate send; keeping the ledger slot too would double it.
     assert.equal((await slotUsage(TODAY)).used, 0);
   });
@@ -117,7 +117,7 @@ describe('dispatchDue', () => {
 
     await dispatchDue({ now: NOW });
 
-    // Resend has it as a schedule, which the log count skips, so the ledger is
+    // The sent log has it as a schedule, which the log count skips, so the ledger is
     // the only thing accounting for it.
     assert.equal((await slotUsage(TODAY)).used, 1);
   });
@@ -133,8 +133,8 @@ describe('dispatchDue', () => {
     assert.equal(sent.length, 1);
   });
 
-  it('leaves a mail pending when Resend refuses, so the next sweep retries it', async () => {
-    setMailSender(async () => { throw new Error('Resend is having a moment'); });
+  it('leaves a mail pending when the send fails, so the next sweep retries it', async () => {
+    setMailSender(async () => { throw new Error('SES is having a moment'); });
     await reserveSlots(TODAY, 1);
     await seedPending({ id: 'g', day: TODAY, scheduledAt: '2026-10-05T11:30:00.000Z' });
 
@@ -216,14 +216,14 @@ describe('dispatchDue', () => {
 
     await dispatchDue({ now: NOW });
 
-    // Future holds only what is still here. Once Resend has a mail it belongs
-    // to the Scheduled folder, which is read from Resend rather than from this
+    // Future holds only what is still here. Once the sent log has a mail it
+    // belongs to the Scheduled folder, which is read from there rather than from this
     // collection, so it must not appear in both.
     const future = await listFuture({ now: NOW.getTime() });
     assert.deepEqual(future.map((mail) => mail.id), ['j']);
     assert.equal(future[0].handedOver, false);
     // Gone from here entirely once handed over — the Scheduled folder reads it
-    // from Resend, so a second copy would only be a second thing to keep right.
+    // from the sent log, so a second copy would only be a second thing to keep right.
     assert.equal(await db.collection('scheduled').findOne({ _id: 'i' }), null);
   });
 

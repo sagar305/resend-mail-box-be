@@ -6,7 +6,7 @@ import { nextUtcMidnight, utcDay } from '../lib/schedule.js';
 /*
  * The daily scheduling cap.
  *
- * Slots are reserved BEFORE the mail is handed to Resend and released if that
+ * Slots are reserved BEFORE the mail is handed over and released if that
  * hand-off fails. Doing it the other way round — send, then count — leaves a
  * window where two composes both see 59 used and both send, putting the day at 61.
  *
@@ -129,7 +129,7 @@ export async function slotUsageRange(fromDay, toDay) {
 }
 
 /**
- * Hand slots back — a send that Resend rejected, or a cancelled schedule.
+ * Hand slots back — a send that failed, or a cancelled schedule.
  *
  * Guarded so a double release cannot drive the counter negative and hand out
  * slots that were never returned. Silently does nothing when the count is already

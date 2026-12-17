@@ -1,9 +1,8 @@
 import { getCollections } from '../db.js';
 
 /*
- * Resend does not track whether an inbound message has been read, so it is
- * tracked here. A document exists only for messages that have been read, and
- * its `_id` is the Resend email id — that gives uniqueness for free and makes
+ * Whether an inbound message has been read is tracked here. A document exists
+ * only for messages that have been read, and its `_id` is the message's id — that gives uniqueness for free and makes
  * "mark read" a plain upsert.
  */
 

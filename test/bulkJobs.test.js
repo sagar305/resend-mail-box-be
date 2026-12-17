@@ -16,7 +16,7 @@ import { createMemoryDb } from './helpers/memoryDb.js';
 
 /*
  * Exercises the sending loop itself — claiming, pacing, partial failure, quota
- * halts and resuming — with the Resend call swapped out. That loop is the part
+ * halts and resuming — with the SES send swapped out. That loop is the part
  * of the feature a person would find out about by reading a job report, so it is
  * the part worth pinning down.
  */
@@ -155,7 +155,7 @@ describe('runJob', () => {
     assert.match(failed.error, /Invalid recipient/);
   });
 
-  it('stops the job when Resend reports the daily quota is gone', async () => {
+  it('stops the job when SES reports the daily quota is gone', async () => {
     let calls = 0;
     setMailSender(async () => {
       calls += 1;
@@ -214,9 +214,8 @@ describe('runJob', () => {
       return { id: 'resend-1' };
     });
 
-    // A job whose dispatch was missed and is running late. Resend rejects a
-    // scheduled_at in the past, so sending it as a schedule would fail every
-    // recipient on validation instead of delivering any of them.
+    // A job whose dispatch was missed and is running late. Its time has passed,
+    // so each recipient goes out at once rather than being held.
     await seedJob({ recipients: rows(2), scheduledAt: '2020-01-01T10:00:00.000Z', day: '2020-01-01' });
     await runJob('job-1');
 

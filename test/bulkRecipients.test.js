@@ -17,8 +17,8 @@ import { createMemoryDb } from './helpers/memoryDb.js';
 /*
  * A parked bulk send, one row per recipient.
  *
- * Cancelling one used to reach for Resend with the job's id and come back
- * "Email not found": a parked job has nothing at Resend yet, and a job id is
+ * Cancelling one used to reach for the sent log with the job's id and come back
+ * "Email not found": a parked job has nothing in the sent log yet, and a job id is
  * not a mail id. These are the operations that replace that.
  */
 
@@ -155,7 +155,7 @@ describe('cancelBulkJob', () => {
     await seedParkedJob();
     await db.collection('bulkJobs').updateOne({ _id: 'job-1' }, { $set: { status: 'running' } });
 
-    // Some of it is with Resend by then, so it cannot be dropped wholesale.
+    // Some of it is in the sent log by then, so it cannot be dropped wholesale.
     await assert.rejects(() => cancelBulkJob('job-1'), (error) => error.code === 'invalid_state');
   });
 

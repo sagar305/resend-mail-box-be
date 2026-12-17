@@ -9,16 +9,17 @@ import { releaseSlots, reserveSlots } from './slots.js';
 /*
  * Scheduled mail, held here until the day it goes out.
  *
- * Resend is only told about a mail on its delivery day, by the dispatcher that
- * runs at 00:00 UTC. Handing it over at compose time instead would put the API
- * call in whatever quota day you happened to be sitting in — so booking a week of
- * mail on a Saturday would spend Saturday's allowance on mail that leaves on
- * Tuesday. Deferring the call makes the question moot: the call and the delivery
- * are now the same UTC day, whichever of the two Resend bills.
+ * A mail only reaches the sent log (sentMail) on its delivery day, by the
+ * dispatcher that runs at 00:00 UTC. Handing it over at compose time instead
+ * would count it in whatever quota day you happened to be sitting in — so booking
+ * a week of mail on a Saturday would spend Saturday's allowance on mail that
+ * leaves on Tuesday. Deferring the hand-over makes the question moot: it and the
+ * delivery are now the same UTC day.
  *
  * So a mail has two lives. While `pending` it exists only here, and cancelling or
- * moving it is free and fully reversible. Once `scheduled` it is Resend's, held by
- * them for the hours until its time, and cancelling is terminal.
+ * moving it is free and fully reversible. Once `scheduled` it sits in the sent
+ * log, held until its time, when the mail tick sends it through SES; cancelling
+ * it then removes it for good.
  *
  *   pending ─(dispatcher, on the delivery day)→ scheduled ─(its time passes)→ sent
  *      │                                            │
@@ -45,8 +46,9 @@ function toScheduled(doc) {
     scheduledAt: doc.scheduledAt,
     createdAt: doc.createdAt,
     status: doc.status,
-    // Whether Resend has it yet. The UI needs this: a pending mail can be moved
-    // freely, a handed-over one cannot be un-cancelled.
+    // Whether it is in the sent log yet. The UI needs this: a pending mail can be
+    // moved freely, a handed-over one cannot be un-cancelled. (`resendId` is the
+    // sent-log id; the field keeps its old name so stored rows still read.)
     handedOver: Boolean(doc.resendId),
     late: Boolean(doc.late),
     error: doc.error ?? null,
@@ -69,7 +71,7 @@ function buildPreview(text, html) {
  *
  * The slot is claimed before anything is written and given back if the write
  * fails, so a failure cannot leave a day's budget spent on a mail that does not
- * exist. Nothing reaches Resend here — see the note at the top of the file.
+ * exist. Nothing reaches the sent log here — see the note at the top of the file.
  */
 export async function scheduleMail(payload) {
   const day = utcDay(payload.scheduledAt);
@@ -79,7 +81,7 @@ export async function scheduleMail(payload) {
   let staged = [];
   try {
     // The files have to outlive this request by up to thirty days, so they go to
-    // GridFS rather than into the document or straight out to Resend.
+    // GridFS rather than into the document or straight into the sent log.
     staged = await stageAttachments(id, payload.attachments);
 
     const { scheduled } = getCollections();
@@ -110,7 +112,7 @@ export async function scheduleMail(payload) {
      * the hand-over is deferred at all, so there is nothing to gain by waiting.
      */
     if (day === utcDay(new Date())) {
-      await handOverToResend(doc);
+      await handOver(doc);
       return { scheduled: await getScheduled(id), usage };
     }
 
@@ -123,14 +125,15 @@ export async function scheduleMail(payload) {
 }
 
 /**
- * Hands one stored mail to Resend. Called by the dispatcher, never by a route.
+ * Hands one stored mail to the sent log. Called by the dispatcher, never by a
+ * route.
  *
- * A mail whose time is still ahead goes over with its `scheduledAt` and Resend
- * holds it. One whose time has already passed — the dispatcher missed midnight —
- * is sent immediately instead, because Resend rejects a schedule in the past and
- * late is better than never.
+ * A mail whose time is still ahead goes over with its `scheduledAt` and is held
+ * there until the mail tick sends it through SES. One whose time has already
+ * passed — the dispatcher missed midnight — is sent immediately instead: late is
+ * better than never.
  */
-export async function handOverToResend(doc, { now = new Date() } = {}) {
+export async function handOver(doc, { now = new Date() } = {}) {
   const { scheduled } = getCollections();
   const late = new Date(doc.scheduledAt).getTime() <= now.getTime();
 
@@ -149,18 +152,18 @@ export async function handOverToResend(doc, { now = new Date() } = {}) {
     });
 
     /*
-     * Dropped once Resend has it.
+     * Dropped once the sent log has it.
      *
-     * This collection holds what has not reached Resend yet; past that point
-     * Resend is the record, and the Scheduled folder reads from there. Keeping
+     * This collection holds what has not reached the sent log yet; past that
+     * point sentMail is the record, and the Scheduled folder reads from there. Keeping
      * a copy would mean two places to keep in step, and a table that grows by
      * every mail ever scheduled and is never cleaned up.
      */
     await scheduled.deleteOne({ _id: doc._id });
 
     /*
-     * A late mail went out with no schedule, so Resend logs it as an immediate
-     * send and the quota reading counts it there. Its ledger slot is released to
+     * A late mail went out with no schedule, so the sent log records it as an
+     * immediate send and the quota reading counts it there. Its ledger slot is released to
      * keep those two sources from counting the same mail twice — the quota, which
      * is what actually prevents a 429, stays correct either way.
      */
@@ -250,22 +253,21 @@ export async function getScheduled(id) {
 /**
  * Cancels a scheduled send and returns its slot to the day.
  *
- * Before hand-over there is nothing at Resend, so this is a local change and
- * completely reversible by scheduling again. After hand-over Resend has to be
- * told, and their cancel is terminal. The row is kept either way: a cancelled
- * mail that vanishes leaves no trace of where it went.
+ * Before hand-over there is nothing in the sent log, so this is a local change
+ * and completely reversible by scheduling again. After hand-over the held mail
+ * is removed from the sent log, which is terminal.
  */
 export async function cancelScheduledMail(id) {
   const { scheduled } = getCollections();
-  // The Scheduled folder lists mail by its Resend id, the Future folder by ours,
-  // so a cancel can arrive as either.
+  // The Scheduled folder lists mail by its sent-log id, the Future folder by
+  // this collection's, so a cancel can arrive as either.
   const doc = await scheduled.findOne({ $or: [{ _id: id }, { resendId: id }] });
 
   if (!doc) {
     /*
      * No ledger row, so this came from a bulk send: its slots were claimed for
-     * the job as a whole rather than one per mail. Cancel it at Resend and hand
-     * that day back a single slot, which is what this one mail was costing.
+     * the job as a whole rather than one per mail. Cancel it in the sent log and
+     * hand that day back a single slot, which is what this one mail was costing.
      */
     const email = await getSent(id);
     await cancelScheduled(id);
@@ -295,8 +297,8 @@ export async function cancelScheduledMail(id) {
  * is claimed before the old one is released — releasing first would let a
  * concurrent compose take the slot we are about to need.
  *
- * Once Resend has it this is an update, never a cancel followed by a new send:
- * their cancel is terminal, so a failure between the two halves of that pair
+ * Once the sent log has it this is an update, never a cancel followed by a new
+ * send: a cancel is terminal, so a failure between the two halves of that pair
  * would destroy the mail instead of moving it.
  */
 export async function rescheduleMail(id, scheduledAt) {
@@ -305,10 +307,10 @@ export async function rescheduleMail(id, scheduledAt) {
 
   if (!doc) {
     /*
-     * No row here, so Resend already has it — either a mail handed over, whose
-     * row is dropped at that point, or one recipient of a bulk send. Resend is
-     * the record in both cases, so the current time comes from them and the
-     * slot moves between the two days that implies.
+     * No row here, so the sent log already has it — either a mail handed over,
+     * whose row is dropped at that point, or one recipient of a bulk send. The
+     * sent log is the record in both cases, so the current time comes from there
+     * and the slot moves between the two days that implies.
      */
     const email = await getSent(id);
     if (!email.scheduledAt) {
@@ -347,7 +349,7 @@ export async function rescheduleMail(id, scheduledAt) {
   if (movesDay) await releaseSlots(doc.day, 1);
   await scheduled.updateOne(
     { _id: doc._id },
-    // Moving a handed-over mail back to a future day leaves it with Resend; a
+    // Moving a handed-over mail to a future day leaves it held in the sent log; a
     // pending one stays pending for the dispatcher to pick up on the new day.
     { $set: { scheduledAt, day: nextDay, error: null } },
   );

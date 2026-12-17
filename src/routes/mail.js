@@ -58,7 +58,7 @@ mailRouter.get('/inbox/:id', asyncRoute(async (req, res) => {
 }));
 
 /**
- * Downloads an attachment. Resend's signed URL is handed to the browser as a
+ * Downloads an attachment. A signed S3 URL is handed to the browser as a
  * redirect rather than streamed through here: it saves this service the bandwidth
  * of every file, and the URL expires on its own. Requesting it is behind the
  * session, so the redirect is only ever issued to a signed-in user.
@@ -95,7 +95,7 @@ mailRouter.get('/sent/:id', asyncRoute(async (req, res) => {
 /**
  * Everything the compose form needs to stop a send it already knows will fail:
  * the attachment numbers this API enforces, how many scheduled slots a day has
- * left, and how much of that day's Resend allowance is committed.
+ * left, and how much of that day's sending allowance is committed.
  *
  * `?day=YYYY-MM-DD` asks about that delivery day rather than today, because a
  * schedule spends its slots on the day it goes out. Without it the picker would
@@ -121,12 +121,10 @@ mailRouter.get('/limits', asyncRoute(async (req, res) => {
 }));
 
 /**
- * Mail Resend already holds and sends today.
+ * Mail already in the sent log, held to go out later today.
  *
- * Read from Resend, which is the thing actually holding it. That makes a bulk
- * send visible here too, without recording it a second time. Settled on the way
- * past: Resend never tells us a scheduled mail went out, so anything past its
- * time is retired from the ledger here.
+ * Read from the sent log (sentMail), which is the thing actually holding it.
+ * That makes a bulk send visible here too, without recording it a second time.
  */
 mailRouter.get('/scheduled', asyncRoute(async (_req, res) => {
   res.json({ messages: await listAwaitingSchedule(), hasMore: false });
@@ -183,7 +181,7 @@ mailRouter.get('/calendar', asyncRoute(async (req, res) => {
     month,
     limit,
     today: utcDay(new Date()),
-    // Past this, Resend will not accept a schedule at all.
+    // Past this (MAX_SCHEDULE_DAYS), a schedule is refused.
     bookableUntil: utcDay(new Date(Date.now() + config.scheduling.maxHorizonDays * 86_400_000)),
     days,
   });
@@ -208,8 +206,8 @@ mailRouter.patch('/scheduled/:id', asyncRoute(async (req, res) => {
 /*
  * Bulk sends: one separate, personalized mail per recipient.
  *
- * Answers 202 with a job id rather than waiting — sixty recipients take about
- * thirty seconds at Resend's rate limit, which no browser should sit through.
+ * Answers 202 with a job id rather than waiting — sixty recipients take about a
+ * minute at the paced send rate, which no browser should sit through.
  * Progress is polled from the job endpoints below.
  */
 mailRouter.post('/bulk', asyncRoute(async (req, res) => {
@@ -237,7 +235,7 @@ mailRouter.get('/bulk/:id', asyncRoute(async (req, res) => {
   res.json({ job: await getBulkJob(req.params.id, { withRecipients: true }) });
 }));
 
-/** Drops a whole parked bulk send, before any of it has reached Resend. */
+/** Drops a whole parked bulk send, before any of it has reached the sent log. */
 mailRouter.delete('/bulk/:id', asyncRoute(async (req, res) => {
   res.json(await cancelBulkJob(req.params.id));
 }));
@@ -246,7 +244,7 @@ mailRouter.delete('/bulk/:id', asyncRoute(async (req, res) => {
  * One recipient of a parked bulk send.
  *
  * Separate from the single-mail routes because this is a row inside a job, not
- * a mail of its own: there is nothing at Resend to cancel yet, and the slot it
+ * a mail of its own: there is nothing in the sent log to cancel yet, and the slot it
  * holds belongs to its own day rather than the job's.
  */
 mailRouter.delete('/bulk/:jobId/recipients/:id', asyncRoute(async (req, res) => {
@@ -282,8 +280,8 @@ mailRouter.post('/send', asyncRoute(async (req, res) => {
     res.status(202).json({
       id: scheduled.id,
       scheduledAt: scheduled.scheduledAt,
-      // Says which folder it landed in: handed straight to Resend because it
-      // goes out today, or held here for a later date.
+      // Says which folder it landed in: handed straight to the sent log because
+      // it goes out today, or held here for a later date.
       handedOver: scheduled.handedOver,
       usage,
     });

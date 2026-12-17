@@ -5,10 +5,9 @@ import { ApiError } from './ApiError.js';
  * Everything about the daily cap hangs off one question: which day does this
  * send belong to? The answer here is always UTC.
  *
- * Resend has no timezone of its own — `scheduled_at` is an ISO 8601 instant, and
- * their plan quota is the only thing with a day boundary at all. That boundary is
- * undocumented, but UTC midnight is what every mail platform uses and it keeps our
- * counter in step with the quota figure shown beside it. A local-midnight window
+ * A schedule is stored as an ISO 8601 instant, and the daily quota is the only
+ * thing with a day boundary at all. UTC midnight is what every mail platform uses
+ * and it keeps our counter in step with the quota figure shown beside it. A local-midnight window
  * would put the two readouts hours out of phase, disagreeing for part of every day.
  *
  * The cost is that the cap resets at 05:30 IST, so every surface that shows a
@@ -59,8 +58,8 @@ export function parseDayParam(value, fallback = new Date()) {
 /**
  * Validates a client-supplied schedule time and returns it normalized.
  *
- * Resend accepts ISO 8601 for single sends (natural language is a broadcasts
- * feature), so an explicit offset is required rather than guessed — a bare
+ * Only ISO 8601 is accepted, and an explicit offset is required rather than
+ * guessed — a bare
  * "2026-08-12T09:00" would be read as UTC and silently send 5.5 hours early for
  * a user who meant IST.
  */
@@ -93,7 +92,7 @@ export function parseScheduledAt(value, { now = new Date() } = {}) {
     );
   }
 
-  // Resend wants ISO 8601; toISOString normalizes any offset to UTC, which is the
+  // Stored as ISO 8601; toISOString normalizes any offset to UTC, which is the
   // same instant and removes one thing that can be malformed on the way out.
   return when.toISOString();
 }

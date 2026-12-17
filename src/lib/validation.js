@@ -1,7 +1,7 @@
 import { ApiError } from './ApiError.js';
 import { resolveFrom } from './fromAddress.js';
 
-// Deliberately permissive: Resend does the authoritative validation, this only
+// Deliberately permissive: SES does the authoritative validation, this only
 // catches obvious typos before we spend an API call on them.
 const EMAIL_PATTERN = /^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$/;
 

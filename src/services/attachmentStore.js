@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { getAttachmentBucket } from '../db.js';
 
 /*
- * Attachments parked in GridFS until the mail they belong to is handed to Resend.
+ * Attachments parked in GridFS until the mail they belong to is handed over.
  *
  * Used by anything that holds a send rather than making it straight away: a bulk
  * job while it drains, and a scheduled mail while it waits for its delivery day —
@@ -51,7 +51,7 @@ export async function stageAttachments(ownerId, attachments) {
 }
 
 /**
- * Read the files back, ready to hand to Resend.
+ * Read the files back, ready to send.
  *
  * A bulk job calls this once per run rather than once per recipient: pulling the
  * same twenty megabytes out of the database sixty times over would dwarf the cost
