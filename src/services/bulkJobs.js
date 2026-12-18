@@ -16,8 +16,8 @@ import { releaseSlots, reserveSlots } from './slots.js';
  *
  * The shape of this file is set by three constraints.
  *
- * Sending is paced (SENDS_PER_SECOND, one a second by default), so sixty
- * recipients take about a minute — far too long to hold an HTTP request open. The work happens
+ * Sending is paced (SENDS_PER_SECOND, ten a second by default), so five hundred
+ * recipients take close to a minute — far too long to hold an HTTP request open. The work happens
  * after the response, and progress is polled.
  *
  * A scheduled job runs the same loop straight away, but each recipient's mail is

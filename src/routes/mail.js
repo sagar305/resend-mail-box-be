@@ -174,8 +174,8 @@ mailRouter.patch('/scheduled/:id', asyncRoute(async (req, res) => {
 /*
  * Bulk sends: one separate, personalized mail per recipient.
  *
- * Answers 202 with a job id rather than waiting — sixty recipients take about a
- * minute at the paced send rate, which no browser should sit through.
+ * Answers 202 with a job id rather than waiting — five hundred recipients take
+ * close to a minute at the paced send rate, which no browser should sit through.
  * Progress is polled from the job endpoints below.
  */
 mailRouter.post('/bulk', asyncRoute(async (req, res) => {

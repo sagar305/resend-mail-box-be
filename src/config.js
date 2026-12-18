@@ -180,10 +180,11 @@ if (configuredPerDay > schedulablePerDay) {
 }
 
 const bulk = {
-  // Sending is paced to stay under the SES account's maximum send rate rather
-  // than sprinting into a throttle and backing off.
+  // The SES account's maximum send rate (10/second on this account). Bulk sends
+  // and scheduled mail are both paced to it rather than sprinting into a
+  // throttle and backing off.
   sendsPerSecond: parsePositiveInt(
-    envWithFallback('SENDS_PER_SECOND', 'RESEND_SENDS_PER_SECOND'), 1, 'SENDS_PER_SECOND',
+    envWithFallback('SENDS_PER_SECOND', 'RESEND_SENDS_PER_SECOND'), 10, 'SENDS_PER_SECOND',
   ),
   // A ceiling on one job, independent of the daily caps. Guards against a pasted
   // spreadsheet of ten thousand rows becoming a job we then have to explain.
@@ -197,7 +198,7 @@ const bulk = {
    * and leaves the rest for the next run. 0 means no limit, which is right for a
    * long-lived server. On Vercel the function is killed at its maxDuration,
    * which vercel.json sets to 800 s (the Pro maximum), so the default stops 30 s
-   * short of that: 770 s at two a second is about 1,500 recipients per run.
+   * short of that: 770 s at ten a second is about 7,700 recipients per run.
    * Keep the two in step — if maxDuration is lowered, lower this with it.
    * Vercel's own deadline is also honoured where it is known (see runDeadline).
    */

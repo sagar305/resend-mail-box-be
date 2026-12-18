@@ -43,6 +43,8 @@ const ses = new SESv2Client({ region: config.aws.region });
  */
 const mimeBuilder = nodemailer.createTransport({ streamTransport: true, buffer: true });
 
+const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
+
 /* ------------------------------------------------------------------------- */
 /* Errors                                                                    */
 /* ------------------------------------------------------------------------- */
@@ -529,16 +531,23 @@ const MAX_HELD_ATTEMPTS = 5;
 const STALE_CLAIM_MS = 10 * 60_000;
 
 /**
- * Sends held mail whose time has come.
+ * Sends held mail whose time has come, paced at the SES send rate.
  *
  * Each mail is claimed with a conditional update before it is sent, so two
  * instances (or two cron calls) cannot send it twice. A claim left by an
  * instance that died mid-send is taken back after ten minutes.
+ *
+ * One pass sends at most fifty seconds' worth (500 at 10/second), so it is done
+ * before the next minute's call starts and the two do not double the rate.
  */
-export async function sendDueHeldMail({ now = new Date(), max = 50 } = {}) {
+export async function sendDueHeldMail({
+  now = new Date(),
+  max = config.bulk.sendsPerSecond * 50,
+} = {}) {
   const { sentMail } = getCollections();
   const nowIso = now.toISOString();
   const summary = { sent: 0, failed: 0 };
+  const intervalMs = Math.ceil(1000 / config.bulk.sendsPerSecond);
 
   await sentMail.updateMany(
     { last_event: 'sending', scheduled_at: { $ne: null },
@@ -553,6 +562,7 @@ export async function sendDueHeldMail({ now = new Date(), max = 50 } = {}) {
       { sort: { scheduled_at: 1 }, returnDocument: 'after' },
     );
     if (!email) break;
+    const startedAt = Date.now();
 
     try {
       const { html, text } = await readBodies(email);
@@ -574,17 +584,28 @@ export async function sendDueHeldMail({ now = new Date(), max = 50 } = {}) {
       );
       summary.sent += 1;
     } catch (error) {
-      // A rate limit or a blip is retried next tick; a mail SES keeps refusing
-      // is marked failed rather than retried forever.
-      const giveUp = (email.attempts ?? 1) >= MAX_HELD_ATTEMPTS || error?.status === 422;
+      // A throttle is not the mail's fault, so it does not use up an attempt;
+      // the pass stops and the next minute's call picks it up. A blip is retried
+      // next tick, and a mail SES keeps refusing is marked failed rather than
+      // retried forever.
+      const throttled = error?.code === 'rate_limit_exceeded';
+      const giveUp = !throttled
+        && ((email.attempts ?? 1) >= MAX_HELD_ATTEMPTS || error?.status === 422);
       await sentMail.updateOne(
         { _id: email._id },
-        { $set: { last_event: giveUp ? 'failed' : 'scheduled', error: error.message } },
+        {
+          $set: { last_event: giveUp ? 'failed' : 'scheduled', error: error.message },
+          ...(throttled ? { $inc: { attempts: -1 } } : {}),
+        },
       );
       summary.failed += 1;
       console.error(`Held mail ${email._id} ${giveUp ? 'failed' : 'will retry'}: ${error.message}`);
       if (error?.code === 'rate_limit_exceeded' || error?.code === 'daily_quota_exceeded') break;
     }
+
+    // Pace the next send. Time already spent on this one counts toward the gap.
+    const elapsed = Date.now() - startedAt;
+    if (elapsed < intervalMs) await sleep(intervalMs - elapsed);
   }
 
   return summary;
