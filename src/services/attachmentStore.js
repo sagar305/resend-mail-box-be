@@ -2,17 +2,14 @@ import { randomUUID } from 'node:crypto';
 import { getAttachmentBucket } from '../db.js';
 
 /*
- * Attachments parked in GridFS until the mail they belong to is handed to Resend.
- *
- * Used by anything that holds a send rather than making it straight away: a bulk
- * job while it drains, and a scheduled mail while it waits for its delivery day —
- * which can be up to thirty days.
+ * A bulk job's attachments, parked in GridFS while the job writes one mail per
+ * recipient. Each recipient's mail gets its own copy in S3; these are dropped
+ * once the job finishes.
  *
  * They cannot live in the owning document. Twenty megabytes of files is about
  * twenty-seven once base64 encoded, against Mongo's sixteen megabyte ceiling —
  * the same wall that makes a saved draft drop its attachments. GridFS chunks them
- * instead, which is what lets a mail keep its files across a redeploy, or across
- * the days between being scheduled and being sent.
+ * instead, which is what lets a job keep its files across a redeploy.
  *
  * The bytes are stored decoded. Re-encoding at send time is cheap next to the
  * network call that follows it, and storing base64 would inflate the stored size
@@ -51,7 +48,7 @@ export async function stageAttachments(ownerId, attachments) {
 }
 
 /**
- * Read the files back, ready to hand to Resend.
+ * Read the files back, ready to send.
  *
  * A bulk job calls this once per run rather than once per recipient: pulling the
  * same twenty megabytes out of the database sixty times over would dwarf the cost

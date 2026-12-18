@@ -8,7 +8,6 @@ import { createApp } from '../src/app.js';
 import { config } from '../src/config.js';
 import { useDatabase } from '../src/db.js';
 import { getBulkJob, resumeInterruptedJobs, runJob } from '../src/services/bulkJobs.js';
-import { dispatchDueExclusive } from '../src/services/dispatcher.js';
 import { setMailSender } from '../src/services/mailClient.js';
 import { createMemoryDb } from './helpers/memoryDb.js';
 
@@ -129,27 +128,6 @@ describe('run time limit', () => {
   });
 });
 
-describe('dispatchDueExclusive', () => {
-  it('skips a sweep while another holds the lock', async () => {
-    await db.collection('locks').insertOne({
-      _id: 'dispatch',
-      until: new Date(Date.now() + 60_000).toISOString(),
-    });
-    assert.deepEqual(await dispatchDueExclusive(), { skipped: true, reason: 'already running' });
-  });
-
-  it('runs and frees the lock when it is free or expired', async () => {
-    await db.collection('locks').insertOne({
-      _id: 'dispatch',
-      until: new Date(Date.now() - 1_000).toISOString(),
-    });
-    const summary = await dispatchDueExclusive();
-    assert.equal(summary.skipped, undefined);
-    const lock = await db.collection('locks').findOne({ _id: 'dispatch' });
-    assert.equal(lock.until, null);
-  });
-});
-
 describe('cron routes', () => {
   let server;
   let base;
@@ -173,12 +151,12 @@ describe('cron routes', () => {
 
   it('reject a wrong secret and accept the right one', async () => {
     config.cronSecret = 'cron-secret';
-    const wrong = await fetch(`${base}/api/cron/dispatch`, {
+    const wrong = await fetch(`${base}/api/cron/resume-bulk`, {
       headers: { authorization: 'Bearer nope' },
     });
     assert.equal(wrong.status, 401);
 
-    const right = await fetch(`${base}/api/cron/dispatch`, {
+    const right = await fetch(`${base}/api/cron/resume-bulk`, {
       headers: { authorization: 'Bearer cron-secret' },
     });
     assert.equal(right.status, 200);

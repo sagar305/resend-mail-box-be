@@ -124,19 +124,17 @@ function parsePositiveIntOrZero(value, fallback, name) {
 }
 
 const quota = {
-  // Resend has no endpoint that reports remaining quota, so the plan's daily
-  // allowance is configured here. Confirmed to be a UTC calendar day, which is
-  // why every window in this app is UTC.
+  // The daily sending allowance, counted per UTC calendar day, which is why
+  // every window in this app is UTC.
   dailyLimit: parsePositiveInt(
     envWithFallback('DAILY_SEND_QUOTA', 'RESEND_DAILY_QUOTA'), 200, 'DAILY_SEND_QUOTA',
   ),
   /*
    * Held back from scheduling, never bookable in advance.
    *
-   * A date's allowance is shared by three things: mail scheduled for it, mail
-   * sent by hand on the day, and mail that arrives — received email counts
-   * against the quota too, one apiece. Letting schedules claim the whole hundred
-   * would mean a fully booked date silently rejects your inbox.
+   * A date's allowance is shared by mail scheduled for it and mail sent by hand
+   * on the day. Letting schedules claim all of it would leave nothing to send by
+   * hand on a fully booked date.
    */
   reserve: parsePositiveInt(
     envWithFallback('DAILY_SEND_RESERVE', 'RESEND_DAILY_RESERVE'), 20, 'DAILY_SEND_RESERVE',
@@ -154,7 +152,7 @@ if (quota.reserve >= quota.dailyLimit) {
  * How much of a date may be booked in advance.
  *
  * Derived from the quota rather than set beside it: the cap exists to keep a
- * date's schedules inside what Resend will actually deliver that day, so two
+ * date's schedules inside the day's sending allowance, so two
  * independent numbers would just be a way for them to disagree. An explicit
  * MAX_SCHEDULED_PER_DAY may lower it but never raise it past the reserve.
  */
@@ -169,8 +167,8 @@ const scheduling = {
   // spend fifty of Monday's slots, whichever day they were scheduled on. That is
   // what makes it possible to lay out a week's mail over a weekend.
   maxPerDay: Math.min(configuredPerDay, schedulablePerDay),
-  // Resend refuses a scheduled_at further out than this. Configurable because it
-  // is their number, not ours, and it has moved before (it was 72 hours once).
+  // How far ahead mail may be scheduled. Attachments wait in GridFS for that
+  // long, so this also bounds how long they are kept.
   maxHorizonDays: parsePositiveInt(process.env.MAX_SCHEDULE_DAYS, 30, 'MAX_SCHEDULE_DAYS'),
 };
 
@@ -182,10 +180,11 @@ if (configuredPerDay > schedulablePerDay) {
 }
 
 const bulk = {
-  // Resend's default rate limit is 2 requests/second per team. Sending is paced
-  // to stay under it rather than sprinting into a 429 and backing off.
+  // The SES account's maximum send rate (10/second on this account). Bulk sends
+  // and scheduled mail are both paced to it rather than sprinting into a
+  // throttle and backing off.
   sendsPerSecond: parsePositiveInt(
-    envWithFallback('SENDS_PER_SECOND', 'RESEND_SENDS_PER_SECOND'), 1, 'SENDS_PER_SECOND',
+    envWithFallback('SENDS_PER_SECOND', 'RESEND_SENDS_PER_SECOND'), 10, 'SENDS_PER_SECOND',
   ),
   // A ceiling on one job, independent of the daily caps. Guards against a pasted
   // spreadsheet of ten thousand rows becoming a job we then have to explain.
@@ -199,7 +198,7 @@ const bulk = {
    * and leaves the rest for the next run. 0 means no limit, which is right for a
    * long-lived server. On Vercel the function is killed at its maxDuration,
    * which vercel.json sets to 800 s (the Pro maximum), so the default stops 30 s
-   * short of that: 770 s at two a second is about 1,500 recipients per run.
+   * short of that: 770 s at ten a second is about 7,700 recipients per run.
    * Keep the two in step — if maxDuration is lowered, lower this with it.
    * Vercel's own deadline is also honoured where it is known (see runDeadline).
    */
@@ -266,19 +265,6 @@ export const config = {
     configurationSet: process.env.SES_CONFIGURATION_SET || null,
   },
 
-  // Temporary: send scheduled mail through Resend while SES is in the sandbox.
-  // SCHEDULED_MAIL_PROVIDER=resend needs RESEND_API_KEY; anything else means SES.
-  scheduledMail: (() => {
-    const provider = (process.env.SCHEDULED_MAIL_PROVIDER || 'ses').toLowerCase();
-    if (provider !== 'ses' && provider !== 'resend') {
-      throw new Error(`SCHEDULED_MAIL_PROVIDER must be ses or resend (got "${provider}")`);
-    }
-    return {
-      provider,
-      resendApiKey: provider === 'resend' ? required('RESEND_API_KEY') : null,
-    };
-  })(),
-
   // The address every outgoing mail is sent from. Accepts a bare address
   // ("me@example.com") or one with a display name ("Me <me@example.com>").
   /*
@@ -313,7 +299,7 @@ export const config = {
   // otherwise raising one silently leaves the other as the real limit.
   jsonBodyLimitBytes: Math.ceil(attachments.maxTotalBytes / 3) * 4 + 2 * MB,
 
-  // Holds drafts and read/unread state — the two things Resend does not model.
+  // Holds drafts, read/unread state, scheduled and sent mail records.
   mongoUri: required('MONGO_URI'),
   mongoDbName: process.env.MONGO_DB || 'mailbox',
 

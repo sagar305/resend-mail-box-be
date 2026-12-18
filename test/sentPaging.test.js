@@ -9,7 +9,7 @@ import { listSent, setMailLister } from '../src/services/mailClient.js';
  * Sent has to show everything ever sent, not just what is left after a page is
  * filtered.
  *
- * A morning's dispatch puts a hundred scheduled mails at the top of Resend's
+ * A morning's dispatch puts a hundred scheduled mails at the top of the sent
  * log — all created the same minute — so a naive page of twenty comes back
  * entirely scheduled, and Sent looks like it holds only today's mail with
  * everything older stranded behind empty pages.

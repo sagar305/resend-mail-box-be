@@ -15,7 +15,7 @@ import { createMemoryDb } from './helpers/memoryDb.js';
  *
  * The property that matters: a schedule charges the day it goes out, so a week
  * of mail can be laid out over a weekend without the weekend refusing it. And a
- * date can never be booked past what Resend will deliver that day.
+ * date can never be booked past the day's sending allowance.
  */
 
 const db = createMemoryDb();
@@ -23,7 +23,7 @@ const TODAY = utcDay(new Date());
 /*
  * Relative to now, never literal dates. A future day has no immediate sends by
  * definition, so its usage comes from the ledger alone and nothing reaches for
- * Resend's sent log. Hardcoded dates silently become "today" and then the past
+ * the sent log. Hardcoded dates silently become "today" and then the past
  * as real time passes, and the suite starts failing for reasons that have
  * nothing to do with the code.
  */
@@ -86,7 +86,7 @@ describe('dailyQuota', () => {
     const usage = await dailyQuota({ day: NEXT_MONDAY });
     assert.equal(usage.scheduled, 50);
     // Nothing can have been sent immediately on a day that has not arrived, so
-    // there is nothing to ask Resend about and the figure is exact.
+    // there is nothing to count and the figure is exact.
     assert.equal(usage.immediate, 0);
     assert.equal(usage.used, 50);
     assert.equal(usage.remaining, 50);

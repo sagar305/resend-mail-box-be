@@ -16,12 +16,6 @@ import {
   putObject,
   signedDownloadUrl,
 } from './mailStorage.js';
-import {
-  cancelInResend,
-  rescheduleInResend,
-  scheduledViaResend,
-  sendThroughResend,
-} from './resendScheduler.js';
 
 /*
  * The mail layer, on Amazon SES.
@@ -48,6 +42,8 @@ const ses = new SESv2Client({ region: config.aws.region });
  * function at boot with ERR_MODULE_NOT_FOUND.
  */
 const mimeBuilder = nodemailer.createTransport({ streamTransport: true, buffer: true });
+
+const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 
 /* ------------------------------------------------------------------------- */
 /* Errors                                                                    */
@@ -240,8 +236,8 @@ async function defaultLister(options) {
 
 /**
  * Whether this mail is still being held for its time rather than having gone.
- * `last_event` is the state machine; the time check covers the instant around
- * the hand-over.
+ * `last_event` is the state machine; the time check covers the instant the mail
+ * tick has claimed it.
  */
 export function isAwaitingSchedule(email, now = Date.now()) {
   if (email.last_event === 'scheduled') return true;
@@ -268,7 +264,7 @@ function listEmails(options) {
 
 export async function listSent({ limit, before, after }, { maxPages = 5 } = {}) {
   /*
-   * Pages are filled, not filtered: a morning's dispatch can put a hundred held
+   * Pages are filled, not filtered: a scheduled bulk send can put a hundred held
    * mails at the top of the log, and a filtered page of twenty would come back
    * empty. So this keeps reading until it has a full page of mail that went.
    */
@@ -299,29 +295,24 @@ export async function listSent({ limit, before, after }, { maxPages = 5 } = {}) 
   return { messages, hasMore: true };
 }
 
-/** Mail held for later today, soonest first. */
-export async function listAwaitingSchedule({ maxPages = 3 } = {}) {
-  const held = [];
-  let cursor;
-
-  for (let page = 0; page < maxPages; page += 1) {
-    const options = { limit: 100 };
-    if (cursor) options.after = cursor;
-
-    const result = unwrap(await listEmails(options));
-    const emails = result.data || [];
-    if (!emails.length) break;
-
-    held.push(...emails.filter((email) => isAwaitingSchedule(email)).map(normalizeSent));
-
-    if (!result.has_more) break;
-    cursor = emails[emails.length - 1]?.id;
-    if (!cursor) break;
-  }
-
-  return held.sort(
-    (a, b) => new Date(a.scheduledAt).getTime() - new Date(b.scheduledAt).getTime(),
-  );
+/**
+ * The Scheduled folder: every held mail, soonest first.
+ *
+ * Queried directly rather than paged off the top of the sent log: a mail is
+ * recorded when it is booked, so one scheduled three weeks ago can sit far below
+ * hundreds of newer records.
+ */
+export async function listAwaitingSchedule({ now = Date.now() } = {}) {
+  const { sentMail } = getCollections();
+  // `sending` covers the moment the mail tick has claimed one; isAwaitingSchedule
+  // keeps it listed only while its time is still ahead.
+  const candidates = await sentMail
+    .find({ last_event: { $in: ['scheduled', 'sending'] }, scheduled_at: { $ne: null } })
+    .toArray();
+  return candidates
+    .filter((email) => isAwaitingSchedule(email, now))
+    .map(normalizeSent)
+    .sort((a, b) => new Date(a.scheduledAt).getTime() - new Date(b.scheduledAt).getTime());
 }
 
 async function findSent(id) {
@@ -454,49 +445,9 @@ async function recordOutgoing({
     scheduled_at: scheduledAt ?? null,
     last_event: scheduledAt ? 'scheduled' : 'sending',
     message_id: null,
-    provider: 'ses',
     attempts: 0,
     error: null,
   };
-}
-
-/**
- * Scheduled mail while SCHEDULED_MAIL_PROVIDER=resend: Resend holds it until its
- * time. It is still recorded in sentMail (provider 'resend'), so it shows in the
- * Scheduled folder and can be cancelled or moved like any other held mail.
- */
-async function sendScheduledViaResend(payload, hold) {
-  const { sentMail } = getCollections();
-  const doc = await recordOutgoing({ ...payload, scheduledAt: hold ? payload.scheduledAt : null });
-  doc.provider = 'resend';
-  doc.last_event = hold ? 'scheduled' : 'sending';
-
-  try {
-    await sentMail.insertOne(doc);
-  } catch (error) {
-    await removeStoredMail(doc);
-    throw error;
-  }
-
-  try {
-    const resendId = await sendThroughResend({
-      ...payload,
-      scheduledAt: hold ? payload.scheduledAt : undefined,
-    });
-    await sentMail.updateOne(
-      { _id: doc._id },
-      { $set: {
-        resend_id: resendId,
-        last_event: hold ? 'scheduled' : 'sent',
-        ...(hold ? {} : { sent_at: new Date().toISOString() }),
-      } },
-    );
-    return { id: doc.id };
-  } catch (error) {
-    await sentMail.deleteOne({ _id: doc._id });
-    await removeStoredMail(doc);
-    throw error;
-  }
 }
 
 /**
@@ -506,19 +457,10 @@ async function sendScheduledViaResend(payload, hold) {
  * An immediate send is recorded before it goes and removed again if SES refuses
  * it, so Sent never shows mail that did not leave.
  */
-async function sendViaSes({
-  from, to, cc, bcc, subject, html, text, attachments, scheduledAt, scheduled = false,
-}) {
+async function sendViaSes({ from, to, cc, bcc, subject, html, text, attachments, scheduledAt }) {
   const { sentMail } = getCollections();
   const hold = scheduledAt && new Date(scheduledAt).getTime() > Date.now();
 
-  // Mail that came from a schedule (the daily hand-over, a scheduled bulk send)
-  // goes through Resend while that temporary switch is on — late ones included.
-  if (scheduled && scheduledViaResend()) {
-    return sendScheduledViaResend({
-      from, to, cc, bcc, subject, html, text, attachments, scheduledAt,
-    }, hold);
-  }
   const doc = await recordOutgoing({
     from, to, cc, bcc, subject, html, text, attachments, scheduledAt: hold ? scheduledAt : null,
   });
@@ -563,16 +505,6 @@ export function sendMail(payload) {
 /** Cancels a held mail. Fails if it has already gone. */
 export async function cancelScheduled(id) {
   const { sentMail } = getCollections();
-
-  const resendHeld = await sentMail.findOne({ _id: id, provider: 'resend', last_event: 'scheduled' });
-  if (resendHeld) {
-    // Resend first: if it refuses (already sent), the record stays as it is.
-    await cancelInResend(resendHeld.resend_id);
-    await sentMail.deleteOne({ _id: id });
-    await removeStoredMail(resendHeld);
-    return;
-  }
-
   const email = await sentMail.findOneAndUpdate(
     { _id: id, last_event: 'scheduled' },
     { $set: { last_event: 'cancelled' } },
@@ -585,8 +517,6 @@ export async function cancelScheduled(id) {
 /** Moves a held mail to a new time. */
 export async function rescheduleEmail(id, scheduledAt) {
   const { sentMail } = getCollections();
-  const resendHeld = await sentMail.findOne({ _id: id, provider: 'resend', last_event: 'scheduled' });
-  if (resendHeld) await rescheduleInResend(resendHeld.resend_id, scheduledAt);
 
   const result = await sentMail.updateOne(
     { _id: id, last_event: 'scheduled' },
@@ -601,16 +531,23 @@ const MAX_HELD_ATTEMPTS = 5;
 const STALE_CLAIM_MS = 10 * 60_000;
 
 /**
- * Sends held mail whose time has come.
+ * Sends held mail whose time has come, paced at the SES send rate.
  *
  * Each mail is claimed with a conditional update before it is sent, so two
  * instances (or two cron calls) cannot send it twice. A claim left by an
  * instance that died mid-send is taken back after ten minutes.
+ *
+ * One pass sends at most fifty seconds' worth (500 at 10/second), so it is done
+ * before the next minute's call starts and the two do not double the rate.
  */
-export async function sendDueHeldMail({ now = new Date(), max = 50 } = {}) {
+export async function sendDueHeldMail({
+  now = new Date(),
+  max = config.bulk.sendsPerSecond * 50,
+} = {}) {
   const { sentMail } = getCollections();
   const nowIso = now.toISOString();
   const summary = { sent: 0, failed: 0 };
+  const intervalMs = Math.ceil(1000 / config.bulk.sendsPerSecond);
 
   await sentMail.updateMany(
     { last_event: 'sending', scheduled_at: { $ne: null },
@@ -618,20 +555,14 @@ export async function sendDueHeldMail({ now = new Date(), max = 50 } = {}) {
     { $set: { last_event: 'scheduled' } },
   );
 
-  // Mail Resend holds goes out on Resend's side; once its time has passed it is
-  // simply marked sent here so it moves from Scheduled to Sent.
-  await sentMail.updateMany(
-    { provider: 'resend', last_event: 'scheduled', scheduled_at: { $lte: nowIso } },
-    { $set: { last_event: 'sent', sent_at: nowIso } },
-  );
-
   for (let index = 0; index < max; index += 1) {
     const email = await sentMail.findOneAndUpdate(
-      { last_event: 'scheduled', scheduled_at: { $lte: nowIso }, provider: { $ne: 'resend' } },
+      { last_event: 'scheduled', scheduled_at: { $lte: nowIso } },
       { $set: { last_event: 'sending', claimed_at: nowIso }, $inc: { attempts: 1 } },
       { sort: { scheduled_at: 1 }, returnDocument: 'after' },
     );
     if (!email) break;
+    const startedAt = Date.now();
 
     try {
       const { html, text } = await readBodies(email);
@@ -653,17 +584,28 @@ export async function sendDueHeldMail({ now = new Date(), max = 50 } = {}) {
       );
       summary.sent += 1;
     } catch (error) {
-      // A rate limit or a blip is retried next tick; a mail SES keeps refusing
-      // is marked failed rather than retried forever.
-      const giveUp = (email.attempts ?? 1) >= MAX_HELD_ATTEMPTS || error?.status === 422;
+      // A throttle is not the mail's fault, so it does not use up an attempt;
+      // the pass stops and the next minute's call picks it up. A blip is retried
+      // next tick, and a mail SES keeps refusing is marked failed rather than
+      // retried forever.
+      const throttled = error?.code === 'rate_limit_exceeded';
+      const giveUp = !throttled
+        && ((email.attempts ?? 1) >= MAX_HELD_ATTEMPTS || error?.status === 422);
       await sentMail.updateOne(
         { _id: email._id },
-        { $set: { last_event: giveUp ? 'failed' : 'scheduled', error: error.message } },
+        {
+          $set: { last_event: giveUp ? 'failed' : 'scheduled', error: error.message },
+          ...(throttled ? { $inc: { attempts: -1 } } : {}),
+        },
       );
       summary.failed += 1;
       console.error(`Held mail ${email._id} ${giveUp ? 'failed' : 'will retry'}: ${error.message}`);
       if (error?.code === 'rate_limit_exceeded' || error?.code === 'daily_quota_exceeded') break;
     }
+
+    // Pace the next send. Time already spent on this one counts toward the gap.
+    const elapsed = Date.now() - startedAt;
+    if (elapsed < intervalMs) await sleep(intervalMs - elapsed);
   }
 
   return summary;

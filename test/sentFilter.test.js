@@ -8,7 +8,7 @@ import { isAwaitingSchedule } from '../src/services/mailClient.js';
 /*
  * The rule that keeps unsent mail out of Sent.
  *
- * Resend's list returns scheduled and delivered mail together, so this single
+ * The sent log returns scheduled and delivered mail together, so this single
  * decision is what separates the two folders. It had been missing, and Sent was
  * listing mail that had not gone out.
  */
@@ -16,7 +16,7 @@ import { isAwaitingSchedule } from '../src/services/mailClient.js';
 const NOW = new Date('2026-12-10T12:00:00.000Z').getTime();
 
 describe('isAwaitingSchedule', () => {
-  it('holds back mail Resend still has scheduled', () => {
+  it('holds back mail still held as scheduled', () => {
     assert.equal(
       isAwaitingSchedule({ last_event: 'scheduled', scheduled_at: '2026-12-10T17:15:00.000Z' }, NOW),
       true,
@@ -41,7 +41,7 @@ describe('isAwaitingSchedule', () => {
   });
 
   it('holds back a future schedule even before last_event catches up', () => {
-    // The moments around hand-over, where Resend has it but the event has not
+    // The moments around hand-over, where the sent log has it but the event has not
     // been written yet.
     assert.equal(
       isAwaitingSchedule({ last_event: null, scheduled_at: '2026-12-10T17:15:00.000Z' }, NOW),
