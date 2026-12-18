@@ -2,7 +2,6 @@ import { createApp } from './app.js';
 import { config } from './config.js';
 import { closeDb, connectDbWithRetry } from './db.js';
 import { resumeInterruptedJobs, stopBulkSending } from './services/bulkJobs.js';
-import { startDailyDispatch, stopDailyDispatch } from './services/dispatcher.js';
 import { runMailTick } from './services/mailClient.js';
 
 // Listen first, then connect in the background and keep retrying. Exiting on a
@@ -21,15 +20,13 @@ const server = createApp().listen(config.port, '0.0.0.0', () => {
 
 // A bulk send outlives the request that started it, so a restart can land in the
 // middle of one. Every recipient's state is in the database, so the moment there
-// is a connection, anything left mid-flight is picked back up — and the daily
-// dispatcher sweeps for scheduled mail whose day has arrived, which also covers
-// a restart that happened across midnight.
+// is a connection, anything left mid-flight is picked back up. Held mail whose
+// time passed during the restart goes out on the first tick.
 connectDbWithRetry({
   onConnected: async () => {
     await resumeInterruptedJobs({ force: true }).catch((error) => {
       console.error(`Could not resume interrupted bulk sends: ${error.message}`);
     });
-    startDailyDispatch();
     startMailTick();
   },
 });
@@ -57,7 +54,6 @@ for (const signal of ['SIGTERM', 'SIGINT']) {
     // from its last recorded position; one interrupted mid-send would leave a
     // recipient claimed by a process that no longer exists.
     stopBulkSending();
-    stopDailyDispatch();
     if (tickTimer) clearInterval(tickTimer);
     server.close(async () => {
       await closeDb();

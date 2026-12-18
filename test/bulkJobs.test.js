@@ -22,8 +22,8 @@ import { createMemoryDb } from './helpers/memoryDb.js';
  */
 
 const db = createMemoryDb();
-// Relative to now: a literal date drifts into the past and then means
-// "dispatch was missed", which changes what the sender is expected to do.
+// Relative to now: a literal date drifts into the past and then means the job
+// is running late, which changes what the sender is expected to do.
 const SOON = new Date(Date.now() + 6 * 60 * 60 * 1000).toISOString();
 const DAY = SOON.slice(0, 10);
 
@@ -214,8 +214,8 @@ describe('runJob', () => {
       return { id: 'resend-1' };
     });
 
-    // A job whose dispatch was missed and is running late. Its time has passed,
-    // so each recipient goes out at once rather than being held.
+    // A job resumed after its time. Its time has passed, so each recipient goes
+    // out at once rather than being held.
     await seedJob({ recipients: rows(2), scheduledAt: '2020-01-01T10:00:00.000Z', day: '2020-01-01' });
     await runJob('job-1');
 
@@ -234,6 +234,18 @@ describe('runJob', () => {
     await runJob('job-1');
 
     assert.ok(sent.every((mail) => mail.scheduledAt === SOON));
+  });
+
+  it('writes every recipient of a scheduled job at once, marked scheduled', async () => {
+    setMailSender(async () => ({ id: `held-${Math.random()}` }));
+    await seedJob({ recipients: rows(5), scheduledAt: SOON, day: DAY });
+
+    await runJob('job-1');
+
+    const job = await getBulkJob('job-1', { withRecipients: true });
+    assert.equal(job.status, 'completed');
+    assert.equal(job.totals.sent, 5);
+    assert.ok(job.recipients.every((recipient) => recipient.status === 'scheduled'));
   });
 });
 

@@ -36,10 +36,8 @@ export function getCollections() {
   return {
     drafts: database.collection('drafts'),
     readReceipts: database.collection('readReceipts'),
-    // One document per scheduled email not yet handed to the sent log.
-    scheduled: database.collection('scheduled'),
-    // One document per UTC day holding the reserved-slot count. Separate from
-    // `scheduled` so a slot can be claimed atomically before the send is made.
+    // One document per UTC day holding the reserved-slot count, so a slot can be
+    // claimed atomically before the mail is written.
     scheduleCounters: database.collection('scheduleCounters'),
     bulkJobs: database.collection('bulkJobs'),
     bulkRecipients: database.collection('bulkRecipients'),
@@ -47,22 +45,17 @@ export function getCollections() {
     sentMail: database.collection('sentMail'),
     // Every message ingested from the SES inbound bucket.
     receivedMail: database.collection('receivedMail'),
-    // Cross-instance mutexes for work that must not overlap (the daily dispatch).
-    locks: database.collection('locks'),
   };
 }
 
 /**
  * Where attachments wait while their mail does.
  *
- * Used by bulk jobs as they drain, and by scheduled mail across the days between
- * being booked and being handed over. They cannot ride in the owning
- * document: 20 MB of files is ~27 MB base64 encoded, against Mongo's 16 MB
+ * Used by bulk jobs while they write each recipient's mail. The files cannot
+ * ride in the job document: 20 MB of files is ~27 MB base64 encoded, against Mongo's 16 MB
  * per-document ceiling — the same wall the drafts feature hits, which is why a
- * draft is saved without its attachments. GridFS chunks them instead, so a mail
- * interrupted by a redeploy still has its files days later.
- *
- * The bucket name is historical; it holds both kinds now.
+ * draft is saved without its attachments. GridFS chunks them instead, so a job
+ * interrupted by a redeploy still has its files when it resumes.
  */
 export function getAttachmentBucket() {
   if (!database) {
@@ -125,17 +118,11 @@ export async function connectDb() {
     useDatabase(client.db(config.mongoDbName));
 
     const {
-      drafts, scheduled, bulkJobs, bulkRecipients, sentMail, receivedMail,
+      drafts, bulkJobs, bulkRecipients, sentMail, receivedMail,
     } = getCollections();
     // Drafts are always listed most-recently-edited first.
     await drafts.createIndex({ updatedAt: -1 });
-    // The Scheduled folder lists what is due soonest first, and both the ledger
-    // and the daily dispatcher query by day and status.
-    await scheduled.createIndex({ scheduledAt: 1 });
-    await scheduled.createIndex({ status: 1, day: 1 });
     await bulkJobs.createIndex({ createdAt: -1 });
-    // The dispatcher finds parked jobs by exactly this pair.
-    await bulkJobs.createIndex({ status: 1, day: 1 });
     // The sender claims work with findOneAndUpdate on exactly this pair.
     await bulkRecipients.createIndex({ jobId: 1, status: 1 });
     // Both mail logs page newest first by this pair.

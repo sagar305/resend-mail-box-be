@@ -15,10 +15,6 @@ import {
   createBulkJob,
   getBulkJob,
   listBulkJobs,
-  cancelBulkJob,
-  cancelBulkRecipient,
-  listParkedBulkRecipients,
-  rescheduleBulkRecipient,
   retryFailedRecipients,
 } from '../services/bulkJobs.js';
 import { assertImmediateQuota, dailyQuota, noteImmediateSends } from '../services/quota.js';
@@ -32,13 +28,7 @@ import {
   sendMail,
 } from '../services/mailClient.js';
 import { isRead, markRead, markUnread, withReadState } from '../services/readState.js';
-import {
-  cancelScheduledMail,
-  getScheduled,
-  listFuture,
-  rescheduleMail,
-  scheduleMail,
-} from '../services/scheduled.js';
+import { cancelScheduledMail, rescheduleMail, scheduleMail } from '../services/scheduled.js';
 import { slotUsage, slotUsageRange } from '../services/slots.js';
 
 export const mailRouter = Router();
@@ -121,31 +111,13 @@ mailRouter.get('/limits', asyncRoute(async (req, res) => {
 }));
 
 /**
- * Mail already in the sent log, held to go out later today.
+ * Every held mail, soonest first: single scheduled mail and each recipient of a
+ * scheduled bulk send alike.
  *
  * Read from the sent log (sentMail), which is the thing actually holding it.
- * That makes a bulk send visible here too, without recording it a second time.
  */
 mailRouter.get('/scheduled', asyncRoute(async (_req, res) => {
   res.json({ messages: await listAwaitingSchedule(), hasMore: false });
-}));
-
-/**
- * Mail still held here, booked for a later date — plus bulk jobs parked the
- * same way, one row each.
- *
- * The two live in different collections because a job is not fifty mails until
- * it runs, but to someone looking at the folder they are the same thing: work
- * that is scheduled and has not gone yet. Anything the dispatcher tried and
- * could not place carries its reason, and sorts to the top.
- */
-mailRouter.get('/future', asyncRoute(async (_req, res) => {
-  const [mails, jobs] = await Promise.all([listFuture(), listParkedBulkRecipients()]);
-  const messages = [...mails, ...jobs].sort((a, b) => {
-    if (a.failed !== b.failed) return a.failed ? -1 : 1;
-    return new Date(a.scheduledAt).getTime() - new Date(b.scheduledAt).getTime();
-  });
-  res.json({ messages, hasMore: false });
 }));
 
 /**
@@ -185,10 +157,6 @@ mailRouter.get('/calendar', asyncRoute(async (req, res) => {
     bookableUntil: utcDay(new Date(Date.now() + config.scheduling.maxHorizonDays * 86_400_000)),
     days,
   });
-}));
-
-mailRouter.get('/scheduled/:id', asyncRoute(async (req, res) => {
-  res.json({ message: await getScheduled(req.params.id) });
 }));
 
 mailRouter.delete('/scheduled/:id', asyncRoute(async (req, res) => {
@@ -235,30 +203,6 @@ mailRouter.get('/bulk/:id', asyncRoute(async (req, res) => {
   res.json({ job: await getBulkJob(req.params.id, { withRecipients: true }) });
 }));
 
-/** Drops a whole parked bulk send, before any of it has reached the sent log. */
-mailRouter.delete('/bulk/:id', asyncRoute(async (req, res) => {
-  res.json(await cancelBulkJob(req.params.id));
-}));
-
-/**
- * One recipient of a parked bulk send.
- *
- * Separate from the single-mail routes because this is a row inside a job, not
- * a mail of its own: there is nothing in the sent log to cancel yet, and the slot it
- * holds belongs to its own day rather than the job's.
- */
-mailRouter.delete('/bulk/:jobId/recipients/:id', asyncRoute(async (req, res) => {
-  res.json(await cancelBulkRecipient(req.params.id));
-}));
-
-mailRouter.patch('/bulk/:jobId/recipients/:id', asyncRoute(async (req, res) => {
-  const scheduledAt = parseScheduledAt(req.body?.scheduledAt);
-  if (!scheduledAt) {
-    throw new ApiError(422, 'scheduledAt is required to reschedule', 'validation_error');
-  }
-  res.json(await rescheduleBulkRecipient(req.params.id, scheduledAt));
-}));
-
 mailRouter.post('/bulk/:id/retry', asyncRoute(async (req, res) => {
   res.json({ job: await retryFailedRecipients(req.params.id) });
 }));
@@ -272,19 +216,12 @@ mailRouter.post('/send', asyncRoute(async (req, res) => {
   };
   assertSendable(payload);
 
-  // A scheduled send spends a slot on its DELIVERY day and is recorded so the
-  // Scheduled folder and that day's budget both know about it. An immediate send
-  // spends today's allowance, reserve included, and goes straight out.
+  // A scheduled send spends a slot on its DELIVERY day and is held in the sent
+  // log until its time. An immediate send spends today's allowance, reserve
+  // included, and goes straight out.
   if (payload.scheduledAt) {
-    const { scheduled, usage } = await scheduleMail(payload);
-    res.status(202).json({
-      id: scheduled.id,
-      scheduledAt: scheduled.scheduledAt,
-      // Says which folder it landed in: handed straight to the sent log because
-      // it goes out today, or held here for a later date.
-      handedOver: scheduled.handedOver,
-      usage,
-    });
+    const { id, scheduledAt, usage } = await scheduleMail(payload);
+    res.status(202).json({ id, scheduledAt, usage });
     return;
   }
 

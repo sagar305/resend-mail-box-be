@@ -6,8 +6,8 @@ import { nextUtcMidnight, utcDay } from '../lib/schedule.js';
 /*
  * The daily scheduling cap.
  *
- * Slots are reserved BEFORE the mail is handed over and released if that
- * hand-off fails. Doing it the other way round — send, then count — leaves a
+ * Slots are reserved BEFORE the mail is written and released if that
+ * write fails. Doing it the other way round — send, then count — leaves a
  * window where two composes both see 59 used and both send, putting the day at 61.
  *
  * The reservation is a single conditional $inc, so the check and the increment

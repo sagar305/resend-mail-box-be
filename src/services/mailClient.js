@@ -234,8 +234,8 @@ async function defaultLister(options) {
 
 /**
  * Whether this mail is still being held for its time rather than having gone.
- * `last_event` is the state machine; the time check covers the instant around
- * the hand-over.
+ * `last_event` is the state machine; the time check covers the instant the mail
+ * tick has claimed it.
  */
 export function isAwaitingSchedule(email, now = Date.now()) {
   if (email.last_event === 'scheduled') return true;
@@ -262,7 +262,7 @@ function listEmails(options) {
 
 export async function listSent({ limit, before, after }, { maxPages = 5 } = {}) {
   /*
-   * Pages are filled, not filtered: a morning's dispatch can put a hundred held
+   * Pages are filled, not filtered: a scheduled bulk send can put a hundred held
    * mails at the top of the log, and a filtered page of twenty would come back
    * empty. So this keeps reading until it has a full page of mail that went.
    */
@@ -293,29 +293,24 @@ export async function listSent({ limit, before, after }, { maxPages = 5 } = {}) 
   return { messages, hasMore: true };
 }
 
-/** Mail held for later today, soonest first. */
-export async function listAwaitingSchedule({ maxPages = 3 } = {}) {
-  const held = [];
-  let cursor;
-
-  for (let page = 0; page < maxPages; page += 1) {
-    const options = { limit: 100 };
-    if (cursor) options.after = cursor;
-
-    const result = unwrap(await listEmails(options));
-    const emails = result.data || [];
-    if (!emails.length) break;
-
-    held.push(...emails.filter((email) => isAwaitingSchedule(email)).map(normalizeSent));
-
-    if (!result.has_more) break;
-    cursor = emails[emails.length - 1]?.id;
-    if (!cursor) break;
-  }
-
-  return held.sort(
-    (a, b) => new Date(a.scheduledAt).getTime() - new Date(b.scheduledAt).getTime(),
-  );
+/**
+ * The Scheduled folder: every held mail, soonest first.
+ *
+ * Queried directly rather than paged off the top of the sent log: a mail is
+ * recorded when it is booked, so one scheduled three weeks ago can sit far below
+ * hundreds of newer records.
+ */
+export async function listAwaitingSchedule({ now = Date.now() } = {}) {
+  const { sentMail } = getCollections();
+  // `sending` covers the moment the mail tick has claimed one; isAwaitingSchedule
+  // keeps it listed only while its time is still ahead.
+  const candidates = await sentMail
+    .find({ last_event: { $in: ['scheduled', 'sending'] }, scheduled_at: { $ne: null } })
+    .toArray();
+  return candidates
+    .filter((email) => isAwaitingSchedule(email, now))
+    .map(normalizeSent)
+    .sort((a, b) => new Date(a.scheduledAt).getTime() - new Date(b.scheduledAt).getTime());
 }
 
 async function findSent(id) {
