@@ -4,6 +4,6 @@
     "src/app.js": { "maxDuration": 800 }
   },
   "crons": [
-    { "path": "/api/cron/resume-bulk", "schedule": "* * * * *" }
+    { "path": "/api/cron/resume-bulk", "schedule": "*/5 * * * *" }
   ]
 }
