@@ -3,12 +3,11 @@ import { Router } from 'express';
 import { config } from '../config.js';
 import { ApiError } from '../lib/ApiError.js';
 import { resumeInterruptedJobs } from '../services/bulkJobs.js';
-import { runMailTick } from '../services/mailClient.js';
+import { sendDueHeldMail } from '../services/mailClient.js';
 
 /*
  * Endpoints for Vercel Cron (see vercel.json). They replace what the long-lived
- * server does with timers: sending held mail once its time comes, pulling new
- * arrivals, and picking bulk sends back up after an instance stopped mid-job.
+ * server does with timers: sending held mail once its time comes, and picking bulk sends back up after an instance stopped mid-job.
  *
  * Vercel calls them with `Authorization: Bearer <CRON_SECRET>`. Without the
  * variable they refuse to run at all, rather than being open to anyone.
@@ -34,12 +33,10 @@ cronRouter.use((req, _res, next) => {
 
 const asyncRoute = (handler) => (req, res, next) => handler(req, res, next).catch(next);
 
-// Every minute: restart any bulk send whose runner stopped (time limit reached
-// or instance killed), send held mail that is now due, and pull new arrivals
-// from the SES inbound bucket. The bulk run continues after this response via
-// waitUntil.
+// Every five minutes, recover bulk sends and process overdue mail.
+// Incoming mail syncs when the inbox is requested.
 cronRouter.get('/resume-bulk', asyncRoute(async (_req, res) => {
   const resumedBulkJobs = await resumeInterruptedJobs();
-  const mail = await runMailTick();
+  const mail = { held: await sendDueHeldMail() };
   res.json({ ok: true, resumedBulkJobs, mail });
 }));

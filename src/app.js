@@ -112,7 +112,9 @@ export default async function handler(req, res) {
     });
     return;
   }
-  if (getDbStatus().connected && Date.now() - lastResumeSweep > RESUME_SWEEP_INTERVAL_MS) {
+  // The cron route already awaits the recovery sweep.
+  const isBulkCron = req.url?.split('?')[0].replace(/\/$/, '') === '/api/cron/resume-bulk';
+  if (!isBulkCron && getDbStatus().connected && Date.now() - lastResumeSweep > RESUME_SWEEP_INTERVAL_MS) {
     lastResumeSweep = Date.now();
     runInBackground(resumeInterruptedJobs(), 'Bulk resume sweep failed');
   }
